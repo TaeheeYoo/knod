@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/ethtool_netlink.h>
+#include <net/devmem_queue.h>
 #include <linux/net_tstamp.h>
 #include <linux/once.h>
 #include <linux/random.h>
@@ -820,7 +821,8 @@ int ethtool_check_max_channel(struct net_device *dev,
 		return -EINVAL;
 	}
 
-	min_mp_channels = dev_get_min_mp_channel_count(dev);
+	min_mp_channels = max(dev_get_min_mp_channel_count(dev),
+			      dev_get_min_dmq_channel_count(dev));
 	if (channels.combined_count + channels.rx_count < min_mp_channels) {
 		if (info)
 			GENL_SET_ERR_MSG_FMT(info, "requested channel counts are too low for existing memory provider setting (%u)", min_mp_channels);
