@@ -346,6 +346,9 @@ static int remove_queue_mes_on_reset_option(struct device_queue_manager *dqm, st
 	return r;
 }
 
+static int update_queue_locked(struct device_queue_manager *dqm, struct queue *q,
+			       struct mqd_update_info *minfo);
+
 static void set_perfcount(struct device_queue_manager *dqm, int enable)
 {
 	struct device_process_node *cur;
@@ -358,13 +361,15 @@ static void set_perfcount(struct device_queue_manager *dqm, int enable)
 
 	minfo.update_flag = (enable == 1 ? UPDATE_FLAG_PERFCOUNT_ENABLE :
 						 UPDATE_FLAG_PERFCOUNT_DISABLE);
+	/*
+	 * pqm_update_mqd() -> dqm->ops.update_queue() takes dqm_lock again,
+	 * which self-deadlocks here; update each queue with the lock held once.
+	 */
 	dqm_lock(dqm);
 	list_for_each_entry(cur, &dqm->queues, list) {
 		qpd = cur->qpd;
-		list_for_each_entry(q, &qpd->queues_list, list) {
-			pqm_update_mqd(qpd->pqm, q->properties.queue_id,
-						&minfo);
-		}
+		list_for_each_entry(q, &qpd->queues_list, list)
+			update_queue_locked(dqm, q, &minfo);
 	}
 	dqm_unlock(dqm);
 }
@@ -1116,8 +1121,9 @@ static int destroy_queue_nocpsch(struct device_queue_manager *dqm,
 	return retval;
 }
 
-static int update_queue(struct device_queue_manager *dqm, struct queue *q,
-			struct mqd_update_info *minfo)
+/* Caller holds dqm_lock. */
+static int update_queue_locked(struct device_queue_manager *dqm, struct queue *q,
+			       struct mqd_update_info *minfo)
 {
 	int retval = 0;
 	struct device *dev = dqm->dev->adev->dev;
@@ -1125,7 +1131,6 @@ static int update_queue(struct device_queue_manager *dqm, struct queue *q,
 	struct kfd_process_device *pdd;
 	bool prev_active = false;
 
-	dqm_lock(dqm);
 	pdd = kfd_get_process_device_data(q->device, q->process);
 	if (!pdd) {
 		retval = -ENODEV;
@@ -1221,6 +1226,16 @@ static int update_queue(struct device_queue_manager *dqm, struct queue *q,
 	}
 
 out_unlock:
+	return retval;
+}
+
+static int update_queue(struct device_queue_manager *dqm, struct queue *q,
+			struct mqd_update_info *minfo)
+{
+	int retval;
+
+	dqm_lock(dqm);
+	retval = update_queue_locked(dqm, q, minfo);
 	dqm_unlock(dqm);
 	return retval;
 }
