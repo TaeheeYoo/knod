@@ -670,6 +670,7 @@ static void knod_gda_shader_stop(struct knod_gda *g,
 				 enum knod_gda_stop_reason reason)
 {
 	struct knod_persistent_mem *mem = knod_gda_mem(g);
+	struct amdgpu_device *adev = knod_gda_adev(g);
 	unsigned long deadline;
 	bool warned = false;
 
@@ -683,6 +684,9 @@ static void knod_gda_shader_stop(struct knod_gda *g,
 	amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
 	deadline = jiffies + msecs_to_jiffies(1000);
 	while (readq((void __iomem *)&mem->terminal.value)) {
+		if (system_state > SYSTEM_RUNNING || adev->in_suspend ||
+		    adev->shutdown)
+			break;
 		if (!warned && time_after(jiffies, deadline)) {
 			pr_warn("knod: retaining persistent shader backing pending terminal completion\n");
 			warned = true;
