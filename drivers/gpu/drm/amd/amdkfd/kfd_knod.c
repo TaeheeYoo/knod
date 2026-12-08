@@ -140,6 +140,18 @@ static void knod_mem_track(struct knod *knod, struct knod_mem *mem,
 		 mem->gaddr + mem->size, mem->flags, owner);
 }
 
+/* COHERENT is uncached on gfx10 and gfx11 (MTYPE UC), which every buffer and
+ * doorbell the host, the shader and the NIC share leans on; gfx12 caches it in
+ * L2 (MTYPE NC) and takes UNCACHED to say UC.
+ */
+static int knod_uc_flags(struct kfd_node *kdev, int flags)
+{
+	if ((flags & KFD_IOC_ALLOC_MEM_FLAGS_COHERENT) &&
+	    KFD_GC_VERSION(kdev) >= IP_VERSION(12, 0, 0))
+		flags |= KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
+	return flags;
+}
+
 struct knod_mem *__knod_alloc_mem(struct knod *knod, size_t size,
 				  int flags)
 {
@@ -152,6 +164,7 @@ struct knod_mem *__knod_alloc_mem(struct knod *knod, size_t size,
 	if (!mem)
 		return ERR_PTR(-ENOMEM);
 
+	flags = knod_uc_flags(kdev, flags);
 	size = ALIGN(size, PAGE_SIZE);
 	mem->flags = flags;
 	mem->size = size;
@@ -220,6 +233,7 @@ struct knod_mem *knod_map_mmio(struct knod *knod, phys_addr_t bus_addr,
 	if (!mem)
 		return ERR_PTR(-ENOMEM);
 
+	flags = knod_uc_flags(kdev, flags);
 	size = ALIGN(size, PAGE_SIZE);
 	mem->flags = flags;
 	mem->size = size;
