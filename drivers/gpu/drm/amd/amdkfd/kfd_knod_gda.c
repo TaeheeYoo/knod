@@ -618,12 +618,21 @@ static void knod_gda_write_kd(struct kernel_descriptor *kd, int isa_version)
 	 * and s13, and on gfx10 the wave's offset into the scratch ring at
 	 * s14, which the blob turns into FLAT_SCRATCH before anything else
 	 * takes the register.
+	 *
+	 * On gfx12 the engine waves faulted on a kernarg pointer that was
+	 * not at s[8:9] - with the private segment buffer, which its
+	 * hardware-run scratch has no use for, and without.  There only the
+	 * kernarg pointer goes in, at s[0:1] then, where every kernel has it,
+	 * and the blob moves it to s[8:9]; the workgroup ids stay at s12 and
+	 * s13, after the twelve user SGPRs.
 	 */
-	kd->code_properties.enable_sgpr_private_segment_buffer = 1;
-	kd->code_properties.enable_sgpr_dispatch_ptr = 1;
-	kd->code_properties.enable_sgpr_queue_ptr = 1;
 	kd->code_properties.enable_sgpr_kernarg_segment_ptr = 1;
-	kd->code_properties.enable_sgpr_dispatch_id = 1;
+	if (isa_version < 12) {
+		kd->code_properties.enable_sgpr_private_segment_buffer = 1;
+		kd->code_properties.enable_sgpr_dispatch_ptr = 1;
+		kd->code_properties.enable_sgpr_queue_ptr = 1;
+		kd->code_properties.enable_sgpr_dispatch_id = 1;
+	}
 
 	kd->compute_pgm_rsrc1.granulated_workitem_vgpr_count =
 		(KNOD_GDA_VGPR_COUNT / 4) - 1;
