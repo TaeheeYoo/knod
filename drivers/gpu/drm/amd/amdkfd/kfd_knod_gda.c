@@ -313,10 +313,23 @@ static int knod_gda_geometry_check(struct knod *knod, u32 wg_size)
 	return 0;
 }
 
+/* DX10_CLAMP and IEEE_MODE, which gfx12 has taken back: its bits 21 and 23
+ * are WG_RR_EN and DISABLE_PERF, which would turn off the performance
+ * counters.
+ */
+static void knod_kd_clamp_ieee(struct kernel_descriptor *kd, int isa_version)
+{
+	if (isa_version >= 12)
+		return;
+	kd->compute_pgm_rsrc1.enable_dx10_clamp = 1;
+	kd->compute_pgm_rsrc1.enable_ieee_mode = 1;
+}
+
 /*
- * The descriptor every kernel the engine runs shares.  gfx10 and gfx11 want
- * the same one: every field that is per generation - the VGPR granule, the
- * reserved SGPR count, wave size, mem_ordered - has the same value on both.
+ * The descriptor every kernel the engine runs shares.  gfx10, gfx11 and gfx12
+ * want the same one: every field that is per generation - the VGPR granule,
+ * the reserved SGPR count, wave size, mem_ordered - has the same value on
+ * all, but for DX10_CLAMP and IEEE_MODE, which gfx12 has not.
  */
 /*
  * Debug: an empty kernel - s_endpgm alone - dispatched on AQL queue @q and
@@ -348,8 +361,7 @@ int knod_dispatch_bench(struct seq_file *s, struct knod *knod, int q)
 	kd->kernel_code_entry_byte_offset = 256;
 	kd->compute_pgm_rsrc1.float_denorm_mode_32 = 3;
 	kd->compute_pgm_rsrc1.float_denorm_mode_16_64 = 3;
-	kd->compute_pgm_rsrc1.enable_dx10_clamp = 1;
-	kd->compute_pgm_rsrc1.enable_ieee_mode = 1;
+	knod_kd_clamp_ieee(kd, knod->isa_version);
 	kd->compute_pgm_rsrc1.mem_ordered = 1;
 	/* s_endpgm, and more of it where a prefetch might look. */
 	insn = code->kaddr + 256;
@@ -593,7 +605,7 @@ out_code:
 }
 EXPORT_SYMBOL_GPL(knod_persist_probe);
 
-static void knod_gda_write_kd(struct kernel_descriptor *kd)
+static void knod_gda_write_kd(struct kernel_descriptor *kd, int isa_version)
 {
 	memset(kd, 0, sizeof(*kd));
 	kd->kernarg_size = 64;
@@ -617,8 +629,7 @@ static void knod_gda_write_kd(struct kernel_descriptor *kd)
 		(KNOD_GDA_VGPR_COUNT / 4) - 1;
 	kd->compute_pgm_rsrc1.float_denorm_mode_32 = 3;
 	kd->compute_pgm_rsrc1.float_denorm_mode_16_64 = 3;
-	kd->compute_pgm_rsrc1.enable_dx10_clamp = 1;
-	kd->compute_pgm_rsrc1.enable_ieee_mode = 1;
+	knod_kd_clamp_ieee(kd, isa_version);
 	/* CU mode.  A resident workgroup has to fit one CU for the admission
 	 * check to be able to promise it stays resident, and it is the faster
 	 * placement anyway: its waves share one CU's cache instead of
@@ -638,7 +649,7 @@ static void knod_gda_write_kd(struct kernel_descriptor *kd)
 
 static void knod_gda_write_descriptor(struct knod *knod)
 {
-	knod_gda_write_kd(knod->kernel->kaddr);
+	knod_gda_write_kd(knod->kernel->kaddr, knod->isa_version);
 }
 
 /*
@@ -2210,7 +2221,7 @@ static int knod_gda_pool_start(struct knod_gda *g)
 			return -ENOMEM;
 		}
 	}
-	knod_gda_write_kd(g->pool_kernel->kaddr);
+	knod_gda_write_kd(g->pool_kernel->kaddr, g->knod->isa_version);
 	memcpy_toio((u8 __iomem *)g->pool_kernel->kaddr + KNOD_GDA_ENTRY_OFFSET,
 		    g->pool_code, g->pool_code_size);
 
@@ -2335,8 +2346,11 @@ static void knod_gda_copy_code(struct knod_gda *g)
 	u32 call;
 
 	memcpy(entry, g->engine.code, g->engine.size);
-	/* s_getpc gives the address of the add the offset is part of. */
-	call = g->engine.size - (g->engine.call - 4);
+	/* s_getpc gives the address of the add the offset is part of, or
+	 * of the wait before it.
+	 */
+	call = g->engine.size -
+	       (g->engine.call - 4 - knod_getpc_tail(g->knod->isa_version));
 	memcpy(entry + g->engine.call, &call, sizeof(call));
 	memcpy(entry + g->engine.size, g->code, g->code_size);
 	/* The claim past the program, where the control block says. */
@@ -3406,7 +3420,7 @@ int knod_gda_activate(struct knod *knod)
 	u32 wg_size = knod_gda_workgroups, nr_regions;
 	int err, i;
 
-	if (knod->isa_version != 10 && knod->isa_version != 11) {
+	if (knod->isa_version < 10 || knod->isa_version > 12) {
 		pr_warn("knod: gfx%d has no persistent shader\n",
 			knod->isa_version);
 		return -EOPNOTSUPP;

@@ -624,7 +624,7 @@ u32 knod_sdma_gl2_maintain(struct knod *knod, int idx,
 	u64 addr;
 	int i, nr_ranges = 0;
 
-	if ((knod->isa_version != 10 && knod->isa_version != 11) || n <= 0)
+	if (knod->isa_version < 10 || knod->isa_version > 12 || n <= 0)
 		return 0;
 
 	/*
@@ -698,7 +698,7 @@ u32 knod_sdma_gl2_maintain_all(struct knod *knod, int idx, bool writeback)
 	u32 capacity = sdma->sdma->size / 4;
 	u32 completed, fence;
 
-	if (knod->isa_version != 10 && knod->isa_version != 11)
+	if (knod->isa_version < 10 || knod->isa_version > 12)
 		return 0;
 
 	spin_lock_bh(&sdma->lock);
@@ -908,7 +908,7 @@ static int knod_set_isa(struct knod *knod)
 	enum amd_asic_type asic_type;
 
 	asic_type = adev->asic_type;
-	if (knod->isa_version != 10 && knod->isa_version != 11)
+	if (knod->isa_version < 10 || knod->isa_version > 12)
 		knod->isa_version = 0;
 	if (knod->isa_version == 0) {
 		if (asic_type <= CHIP_VEGAM) {
@@ -946,6 +946,10 @@ static int knod_set_isa(struct knod *knod)
 			case 11:
 				pr_debug("RDNA3 is detected");
 				knod->isa_version = 11;
+				break;
+			case 12:
+				pr_debug("RDNA4 is detected");
+				knod->isa_version = 12;
 				break;
 			default:
 				pr_err("Unsupported GC IP version %u.%u.%u\n",
@@ -1599,7 +1603,8 @@ DEFINE_SHOW_ATTRIBUTE(knod_mem);
  */
 static u32 knod_vgpr_size_per_cu(u32 gfxv)
 {
-	if (gfxv == 110000 || gfxv == 110001 || gfxv == 110501)
+	if (gfxv == 110000 || gfxv == 110001 || gfxv == 110501 ||
+	    gfxv == 120000 || gfxv == 120001)
 		return 0x60000;
 
 	return 0x40000;
