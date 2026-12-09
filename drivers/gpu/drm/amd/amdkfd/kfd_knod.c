@@ -140,6 +140,18 @@ static void knod_mem_track(struct knod *knod, struct knod_mem *mem,
 		 mem->gaddr + mem->size, mem->flags, owner);
 }
 
+/* COHERENT is uncached on gfx10 and gfx11 (MTYPE UC), which every buffer and
+ * doorbell the host, the shader and the NIC share leans on; gfx12 caches it in
+ * L2 (MTYPE NC) and takes UNCACHED to say UC.
+ */
+static int knod_uc_flags(struct kfd_node *kdev, int flags)
+{
+	if ((flags & KFD_IOC_ALLOC_MEM_FLAGS_COHERENT) &&
+	    KFD_GC_VERSION(kdev) >= IP_VERSION(12, 0, 0))
+		flags |= KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
+	return flags;
+}
+
 struct knod_mem *__knod_alloc_mem(struct knod *knod, size_t size,
 				  int flags)
 {
@@ -152,6 +164,7 @@ struct knod_mem *__knod_alloc_mem(struct knod *knod, size_t size,
 	if (!mem)
 		return ERR_PTR(-ENOMEM);
 
+	flags = knod_uc_flags(kdev, flags);
 	size = ALIGN(size, PAGE_SIZE);
 	mem->flags = flags;
 	mem->size = size;
@@ -220,6 +233,7 @@ struct knod_mem *knod_map_mmio(struct knod *knod, phys_addr_t bus_addr,
 	if (!mem)
 		return ERR_PTR(-ENOMEM);
 
+	flags = knod_uc_flags(kdev, flags);
 	size = ALIGN(size, PAGE_SIZE);
 	mem->flags = flags;
 	mem->size = size;
@@ -624,7 +638,7 @@ u32 knod_sdma_gl2_maintain(struct knod *knod, int idx,
 	u64 addr;
 	int i, nr_ranges = 0;
 
-	if ((knod->isa_version != 10 && knod->isa_version != 11) || n <= 0)
+	if (knod->isa_version < 10 || knod->isa_version > 12 || n <= 0)
 		return 0;
 
 	/*
@@ -698,7 +712,7 @@ u32 knod_sdma_gl2_maintain_all(struct knod *knod, int idx, bool writeback)
 	u32 capacity = sdma->sdma->size / 4;
 	u32 completed, fence;
 
-	if (knod->isa_version != 10 && knod->isa_version != 11)
+	if (knod->isa_version < 10 || knod->isa_version > 12)
 		return 0;
 
 	spin_lock_bh(&sdma->lock);
@@ -908,7 +922,7 @@ static int knod_set_isa(struct knod *knod)
 	enum amd_asic_type asic_type;
 
 	asic_type = adev->asic_type;
-	if (knod->isa_version != 10 && knod->isa_version != 11)
+	if (knod->isa_version < 10 || knod->isa_version > 12)
 		knod->isa_version = 0;
 	if (knod->isa_version == 0) {
 		if (asic_type <= CHIP_VEGAM) {
@@ -946,6 +960,10 @@ static int knod_set_isa(struct knod *knod)
 			case 11:
 				pr_debug("RDNA3 is detected");
 				knod->isa_version = 11;
+				break;
+			case 12:
+				pr_debug("RDNA4 is detected");
+				knod->isa_version = 12;
 				break;
 			default:
 				pr_err("Unsupported GC IP version %u.%u.%u\n",
@@ -1599,7 +1617,8 @@ DEFINE_SHOW_ATTRIBUTE(knod_mem);
  */
 static u32 knod_vgpr_size_per_cu(u32 gfxv)
 {
-	if (gfxv == 110000 || gfxv == 110001 || gfxv == 110501)
+	if (gfxv == 110000 || gfxv == 110001 || gfxv == 110501 ||
+	    gfxv == 120000 || gfxv == 120001)
 		return 0x60000;
 
 	return 0x40000;

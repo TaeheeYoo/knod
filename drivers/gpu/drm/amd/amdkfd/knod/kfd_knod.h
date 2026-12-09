@@ -147,6 +147,14 @@ const u32 *knod_blob_find_call(const struct knod_blob *blob, u32 kind,
 /* For messages about a routine that is missing, where the number on its own
  * says nothing about which one.
  */
+/* Bytes between the address s_getpc_b64 returns and the add whose literal
+ * is measured from it: on gfx12 the s_wait_alu that waits for its write.
+ */
+static inline u32 knod_getpc_tail(int isa_version)
+{
+	return isa_version >= 12 ? 4 : 0;
+}
+
 static inline const char *knod_blob_kind_name(u32 kind)
 {
 	static const char * const names[KNOD_BLOB_KIND_MAX] = {

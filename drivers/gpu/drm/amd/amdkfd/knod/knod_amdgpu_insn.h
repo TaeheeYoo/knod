@@ -48,6 +48,16 @@ struct amdgcn_insn  {
 	enum amdgcn_insn_type type;
 };
 
+#include "knod_gfx12_insn.h"
+
+/* gfx12 is encoded as gfx11, then made gfx12. */
+static inline void knod_gfx12_fix(int version, struct amdgcn_insn *insn)
+{
+	if (version == 12)
+		insn->size = gfx12_from_gfx11(&insn->gfx11, insn->size,
+					      insn->type);
+}
+
 /*
  * An instruction both generations encode from the same operands:
  * emit_<name>() runs @check, then the generation's encoder, and records the
@@ -59,10 +69,11 @@ static inline void emit_##name(int version, struct amdgcn_insn *insn,	\
 			       KNOD_UNPAREN params)			\
 {									\
 	check								\
-	if (version == 11) {						\
+	if (version == 11 || version == 12) {				\
 		insn->size = emit_gfx11_##name(&insn->gfx11,		\
 					       KNOD_UNPAREN args);	\
 		insn->type = AMDGCN_INSN_TYPE_##kind;			\
+		knod_gfx12_fix(version, insn);				\
 	} else if (version == 10) {					\
 		insn->size = emit_gfx10_##name(&insn->gfx10,		\
 					       KNOD_UNPAREN args);	\
@@ -79,9 +90,10 @@ static inline void emit_##name(int version, struct amdgcn_insn *insn,	\
 #define KNOD_EMIT_0(n, k)						\
 static inline void emit_##n(int version, struct amdgcn_insn *insn)	\
 {									\
-	if (version == 11) {						\
+	if (version == 11 || version == 12) {				\
 		insn->size = emit_gfx11_##n(&insn->gfx11);		\
 		insn->type = AMDGCN_INSN_TYPE_##k;			\
+		knod_gfx12_fix(version, insn);				\
 	} else if (version == 10) {					\
 		insn->size = emit_gfx10_##n(&insn->gfx10);		\
 		insn->type = AMDGCN_INSN_TYPE_##k;			\
@@ -143,11 +155,12 @@ static inline void emit_v_add_co_ci_u32_e32(int version,
 				     struct amdgcn_param32 src0,
 				     struct amdgcn_param32 src1)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_v_add_co_ci_u32_e32(&insn->gfx11,
 							    dst, src0,
 							    src1);
 		insn->type = AMDGCN_INSN_TYPE_VOP2;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_v_add_co_ci_u32_e32(&insn->gfx10,
 							    dst, src0,
@@ -164,11 +177,12 @@ static inline void emit_v_add_u32(int version, struct amdgcn_insn *insn,
 			      struct amdgcn_param32 src0,
 			      struct amdgcn_param32 src1)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
 		insn->size = emit_gfx11_v_add_nc_u32(&insn->gfx11, dst,
 						     src0, src1);
 		insn->type = AMDGCN_INSN_TYPE_VOP2;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
 		insn->size = emit_gfx10_v_add_nc_u32(&insn->gfx10, dst,
@@ -185,11 +199,12 @@ static inline void emit_v_sub_u32(int version, struct amdgcn_insn *insn,
 			      struct amdgcn_param32 src0,
 			      struct amdgcn_param32 src1)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
 		insn->size = emit_gfx11_v_sub_nc_u32(&insn->gfx11, dst,
 						     src0, src1);
 		insn->type = AMDGCN_INSN_TYPE_VOP2;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
 		insn->size = emit_gfx10_v_sub_nc_u32(&insn->gfx10, dst,
@@ -221,11 +236,12 @@ static inline void emit_v_sub_co_ci_u32_e32(int version,
 				     struct amdgcn_param32 src0,
 				     struct amdgcn_param32 src1)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
 		insn->size = emit_gfx11_v_sub_co_ci_u32_e32(&insn->gfx11,
 							    dst, src0, src1);
 		insn->type = AMDGCN_INSN_TYPE_VOP2;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
 		insn->size = emit_gfx10_v_sub_co_ci_u32_e32(&insn->gfx10,
@@ -246,10 +262,11 @@ static inline void emit_v_mbcnt_lo_u32_b32(int version,
 				    struct amdgcn_param32 src0,
 				    struct amdgcn_param32 src1)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_v_mbcnt_lo_u32_b32(&insn->gfx11,
 							    dst, src0, src1);
 		insn->type = AMDGCN_INSN_TYPE_VOP3A;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_v_mbcnt_lo_u32_b32(&insn->gfx10,
 							    dst, src0, src1);
@@ -265,10 +282,11 @@ static inline void emit_v_mbcnt_hi_u32_b32(int version,
 				    struct amdgcn_param32 src0,
 				    struct amdgcn_param32 src1)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_v_mbcnt_hi_u32_b32(&insn->gfx11,
 							    dst, src0, src1);
 		insn->type = AMDGCN_INSN_TYPE_VOP3A;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_v_mbcnt_hi_u32_b32(&insn->gfx10,
 							    dst, src0, src1);
@@ -286,10 +304,11 @@ static inline void emit_v_lshlrev_b64(int version, struct amdgcn_insn *insn,
 			       struct amdgcn_param64 src1)
 {
 	/* D.u64 = S1.u64 << S0.u[5:0]. */
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_v_lshlrev_b64(&insn->gfx11, dst,
 						      src0, src1);
 		insn->type = AMDGCN_INSN_TYPE_VOP3A;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_v_lshlrev_b64(&insn->gfx10, dst,
 						      src0, src1);
@@ -432,10 +451,11 @@ static inline void emit_global_load_ushort(int version,
 				    struct amdgcn_param32 src,
 				    short off)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_global_load_ushort(&insn->gfx11,
 							   dst, src, off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_global_load_ushort(&insn->gfx10,
 							   dst, src, off);
@@ -457,10 +477,11 @@ static inline void emit_scratch_load_dword(int version,
 					   struct amdgcn_param32 dst, short off)
 {
 	WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR);
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_scratch_load_dword(&insn->gfx11, dst,
 							   off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_scratch_load_dword(&insn->gfx10, dst,
 							   off);
@@ -475,10 +496,11 @@ static inline void emit_scratch_store_dword(int version,
 					    struct amdgcn_param32 src, short off)
 {
 	WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_scratch_store_dword(&insn->gfx11, src,
 							    off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_scratch_store_dword(&insn->gfx10, src,
 							    off);
@@ -498,11 +520,12 @@ static inline void emit_ds_read_b32(int version, struct amdgcn_insn *insn,
 {
 	WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR ||
 		addr.type != AMDGCN_PARAM_TYPE_VGPR);
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		__emit_gfx11_ds(&insn->gfx11, GFX11_DS_LOAD_B32, addr.v, 0,
 				dst.v, off & 0xff, off >> 8);
 		insn->size = 8;
 		insn->type = AMDGCN_INSN_TYPE_DS;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		__emit_gfx10_ds(&insn->gfx10, GFX10_DS_READ_B32, addr.v, 0,
 				dst.v, off & 0xff, off >> 8);
@@ -519,11 +542,12 @@ static inline void emit_ds_write_b32(int version, struct amdgcn_insn *insn,
 {
 	WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR ||
 		addr.type != AMDGCN_PARAM_TYPE_VGPR);
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		__emit_gfx11_ds(&insn->gfx11, GFX11_DS_STORE_B32, addr.v, src.v,
 				0, off & 0xff, off >> 8);
 		insn->size = 8;
 		insn->type = AMDGCN_INSN_TYPE_DS;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		__emit_gfx10_ds(&insn->gfx10, GFX10_DS_WRITE_B32, addr.v, src.v,
 				0, off & 0xff, off >> 8);
@@ -543,10 +567,11 @@ static inline void emit_global_load_dwordx2(int version,
 				     struct amdgcn_param32 src,
 				     short off)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_global_load_dwordx2(&insn->gfx11,
 							    dst, src, off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_global_load_dwordx2(&insn->gfx10,
 							    dst, src, off);
@@ -560,10 +585,11 @@ static inline void emit_global_store_byte(int version, struct amdgcn_insn *insn,
 				   struct amdgcn_param32 dst,
 				   struct amdgcn_param32 src, int off)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_global_store_byte(&insn->gfx11,
 							  src, dst, off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_global_store_byte(&insn->gfx10,
 							  src, dst, off);
@@ -581,10 +607,11 @@ static inline void emit_global_atomic_##name(int version,		\
 				      struct amdgcn_param32 data,	\
 				      int off, int glc)			\
 {									\
-	if (version == 11) {						\
+	if (version == 11 || version == 12) {				\
 		insn->size = emit_gfx11_global_atomic_##name(		\
 			&insn->gfx11, vdst, addr, data, off, glc);	\
 		insn->type = AMDGCN_INSN_TYPE_FLAT;			\
+		knod_gfx12_fix(version, insn);				\
 	} else if (version == 10) {					\
 		insn->size = emit_gfx10_global_atomic_##name(		\
 			&insn->gfx10, vdst, addr, data, off, glc);	\
@@ -612,10 +639,11 @@ static inline void emit_global_store_short(int version,
 				    struct amdgcn_param32 dst,
 				    struct amdgcn_param32 src, int off)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_global_store_short(&insn->gfx11,
 							   src, dst, off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_global_store_short(&insn->gfx10,
 							   src, dst, off);
@@ -630,10 +658,11 @@ static inline void emit_global_store_dword(int version,
 				    struct amdgcn_param32 dst,
 				    struct amdgcn_param32 src, int off)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_global_store_dword(&insn->gfx11,
 							   src, dst, off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_global_store_dword(&insn->gfx10,
 							   src, dst, off);
@@ -648,10 +677,11 @@ static inline void emit_global_store_dwordx2(int version,
 				      struct amdgcn_param32 dst,
 				      struct amdgcn_param32 src, int off)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_global_store_dwordx2(&insn->gfx11,
 							     src, dst, off);
 		insn->type = AMDGCN_INSN_TYPE_FLAT;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_global_store_dwordx2(&insn->gfx10,
 							     src, dst, off);
@@ -671,10 +701,11 @@ static inline void emit_s_and_saveexec_b64(int version,
 				    struct amdgcn_insn *insn,
 				    u8 sdst, u8 ssrc)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_s_and_saveexec_b64(&insn->gfx11,
 							    sdst, ssrc);
 		insn->type = AMDGCN_INSN_TYPE_SOP1;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_s_and_saveexec_b64(&insn->gfx10,
 							    sdst, ssrc);
@@ -716,7 +747,7 @@ static inline void emit_s_waitcnt_store(int version, struct amdgcn_insn *insn)
 		insn->gfx10.sopk.op = GFX10_S_WAITCNT_VSCNT;
 		insn->gfx10.sopk.sdst = GFX10_SRC_NULL;
 		insn->gfx10.sopk.simm16 = 0;
-	} else if (version == 11) {
+	} else if (version == 11 || version == 12) {
 		insn->gfx11.sopk.encoding = GFX11_SOPK_ENCODING;
 		insn->gfx11.sopk.op = GFX11_S_WAITCNT_VSCNT;
 		insn->gfx11.sopk.sdst = GFX11_SRC_NULL;
@@ -726,6 +757,7 @@ static inline void emit_s_waitcnt_store(int version, struct amdgcn_insn *insn)
 	}
 	insn->size = 4;
 	insn->type = AMDGCN_INSN_TYPE_SOPK;
+	knod_gfx12_fix(version, insn);
 }
 
 KNOD_EMIT_0(s_waitcnt_vmcnt, SOPP)
@@ -733,9 +765,10 @@ KNOD_EMIT_0(s_waitcnt_vmcnt, SOPP)
 static inline void emit_s_waitcnt_vmcnt_lgkmcnt(int version,
 						struct amdgcn_insn *insn)
 {
-	if (version == 11) {
+	if (version == 11 || version == 12) {
 		insn->size = emit_gfx11_s_waitcnt_vmcnt_lgkmcnt(&insn->gfx11);
 		insn->type = AMDGCN_INSN_TYPE_SOPP;
+		knod_gfx12_fix(version, insn);
 	} else if (version == 10) {
 		insn->size = emit_gfx10_s_waitcnt_vmcnt_lgkmcnt(&insn->gfx10);
 		insn->type = AMDGCN_INSN_TYPE_SOPP;

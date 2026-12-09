@@ -1082,9 +1082,11 @@ static int knod_bpf_place_callees(struct knod_prog *kp, size_t *end,
 /* Copy the callees to their places and point every call at its own; and
  * an ordered program's jump to where a parked lane resumes.
  */
-static void knod_bpf_link_callees(struct knod_prog *kp, u8 *buf,
+static void knod_bpf_link_callees(struct knod_bpf_priv *priv,
+				  struct knod_prog *kp, u8 *buf,
 				  const struct knod_bpf_placed *placed, u32 n)
 {
+	u32 tail = knod_getpc_tail(priv->isa_version);
 	struct list_head *lists[] = { &kp->pre_insns, &kp->insns,
 				      &kp->post_insns };
 	u32 i, j, c, k, pos = 0, site, from = 0, to = 0;
@@ -1104,9 +1106,10 @@ static void knod_bpf_link_callees(struct knod_prog *kp, u8 *buf,
 				if (placed[j].code == callee->code)
 					break;
 			/* s_getpc gives the address of the add whose literal
-			 * this is, which is where the offset is measured from.
+			 * this is, or of the wait before it, which is where
+			 * the offset is measured from.
 			 */
-			*(u32 *)(buf + site) = placed[j].at - (site - 4);
+			*(u32 *)(buf + site) = placed[j].at - (site - 4 - tail);
 		}
 		if (meta == kp->resume_from) {
 			from = pos;
@@ -1187,7 +1190,7 @@ static int knod_setup_bpf_prog(struct bpf_prog *prog)
 		list_for_each_entry(meta, &priv->knod_prog->post_insns, l)
 			kernel_ptr = knod_meta_write(meta, kernel_ptr, true);
 		WARN_ON(kernel_ptr - (u8 *)priv->prog_buf != prog_bytes);
-		knod_bpf_link_callees(priv->knod_prog, priv->prog_buf, placed,
+		knod_bpf_link_callees(priv, priv->knod_prog, priv->prog_buf, placed,
 				      n_placed);
 		err = knod_bpf_install_kernel(priv, knod_prog, priv->prog_buf,
 						      (u32)total_bytes);
@@ -2576,7 +2579,7 @@ static struct knod_bpf_priv *__knod_accel_xdp_init(struct knod_accel *accel,
 
 	INIT_LIST_HEAD(&priv->list);
 	err = -EOPNOTSUPP;
-	if (knod->isa_version != 10 && knod->isa_version != 11) {
+	if (knod->isa_version < 10 || knod->isa_version > 12) {
 		pr_warn("knod_bpf: gfx%d has no persistent shader\n",
 			knod->isa_version);
 		goto err_blob;
@@ -2621,12 +2624,12 @@ static int knod_bpf_activate(struct knod_dev *knodev)
 		return -ENODEV;
 
 	/*
-	 * Past gfx11 the emitters would warn and drop every instruction
+	 * Past gfx12 the emitters would warn and drop every instruction
 	 * while the kernel descriptor went out unwritten, so the dispatch
 	 * would run whatever was in that VRAM.  Refuse rather than hang.
 	 */
-	if (priv->isa_version != 10 && priv->isa_version != 11) {
-		pr_warn("knod_bpf: persistent-shader XDP offload needs gfx10/11, this GPU is gfx%d\n",
+	if (priv->isa_version < 10 || priv->isa_version > 12) {
+		pr_warn("knod_bpf: persistent-shader XDP offload needs gfx10/11/12, this GPU is gfx%d\n",
 			priv->isa_version);
 		return -EOPNOTSUPP;
 	}
@@ -3788,7 +3791,13 @@ static void knod_map_bypass_l0(struct knod_bpf_priv *priv,
 
 		if (insn->type != AMDGCN_INSN_TYPE_FLAT)
 			continue;
-		if (priv->isa_version == 11) {
+		if (priv->isa_version == 12) {
+			struct amdgcn_gfx12_vflat *g = (void *)&insn->gfx11;
+
+			if (g->op >= GFX11_GLOBAL_STORE_B8)
+				continue;
+			g->scope = GFX12_SCOPE_DEV;
+		} else if (priv->isa_version == 11) {
 			if (insn->gfx11.flat.op >= GFX11_GLOBAL_STORE_B8)
 				continue;
 			insn->gfx11.flat.glc = 1;
@@ -3815,7 +3824,7 @@ static void knod_packet_store_cache_policy(struct knod_bpf_priv *priv,
 {
 	u32 i;
 
-	if ((priv->isa_version != 10 && priv->isa_version != 11) ||
+	if (priv->isa_version < 10 || priv->isa_version > 12 ||
 	    knod_bpf_jit_engine != 1)
 		return;
 	for (i = first; i < meta->amdgpu_insns; i++) {
@@ -3823,7 +3832,16 @@ static void knod_packet_store_cache_policy(struct knod_bpf_priv *priv,
 
 		if (insn->type != AMDGCN_INSN_TYPE_FLAT)
 			continue;
-		if (priv->isa_version == 11) {
+		if (priv->isa_version == 12) {
+			struct amdgcn_gfx12_vflat *g = (void *)&insn->gfx11;
+
+			if (g->seg == GFX11_FLAT_SEG_GLOBAL &&
+			    g->op >= GFX11_GLOBAL_STORE_B8 &&
+			    g->op <= GFX11_GLOBAL_STORE_B128) {
+				g->scope = GFX12_SCOPE_DEV;
+				g->th = 0;
+			}
+		} else if (priv->isa_version == 11) {
 			if (insn->gfx11.flat.seg != GFX11_FLAT_SEG_GLOBAL)
 				continue;
 			switch (insn->gfx11.flat.op) {
@@ -7591,8 +7609,8 @@ static int knod_bpf_jit(struct knod_dev *knodev,
 					  p32[0], bpf_reg64[d].lo, off);
 			} else if (meta->ptr.type == PTR_TO_PACKET) {
 				knod_iset64(&p64[0], imm);
-				if (priv->isa_version == 10 ||
-				    priv->isa_version == 11) {
+				if (priv->isa_version >= 10 &&
+				    priv->isa_version <= 12) {
 					knod_bpf_store_packet_imm(priv, meta,
 						p64[0], bpf_reg64[d], off, 2);
 				} else {
@@ -7625,8 +7643,8 @@ static int knod_bpf_jit(struct knod_dev *knodev,
 					  p32[0], bpf_reg64[d].lo, off);
 			} else if (meta->ptr.type == PTR_TO_PACKET) {
 				knod_iset64(&p64[0], imm);
-				if (priv->isa_version == 10 ||
-				    priv->isa_version == 11) {
+				if (priv->isa_version >= 10 &&
+				    priv->isa_version <= 12) {
 					knod_bpf_store_packet_imm(priv, meta,
 						p64[0], bpf_reg64[d], off, 4);
 				} else {
@@ -7659,8 +7677,8 @@ static int knod_bpf_jit(struct knod_dev *knodev,
 					  p32[0], bpf_reg64[d].lo, off);
 			} else if (meta->ptr.type == PTR_TO_PACKET) {
 				knod_iset64(&p64[0], imm);
-				if (priv->isa_version == 10 ||
-				    priv->isa_version == 11) {
+				if (priv->isa_version >= 10 &&
+				    priv->isa_version <= 12) {
 					knod_bpf_store_packet_imm(priv, meta,
 						p64[0], bpf_reg64[d], off, 8);
 				} else {
