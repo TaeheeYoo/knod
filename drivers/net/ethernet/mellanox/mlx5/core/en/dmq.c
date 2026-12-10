@@ -50,28 +50,78 @@ static void mlx5e_dmq_linear(struct mlx5e_params *params,
 		 order_base_2(sizeof(struct mlx5_wqe_data_seg)));
 }
 
-/* What each ring takes, as the channel's params build it.  Only a plain
- * cyclic RQ with one buffer a packet, and 64-byte CQEs: what a device that
- * reads the format can run.
+/* A handed-over channel's params: the host builds its queues the plain way
+ * whatever rx_striding_rq says, and only the NIC is told to stride.
  */
-static int mlx5e_dmq_sizes(struct mlx5e_params *params,
+struct mlx5e_params *mlx5e_dmq_params(struct net_device *dev, u32 ix,
+				      struct mlx5e_params *params,
+				      struct mlx5e_params *copy)
+{
+	if (!netif_rxq_dmq(dev, ix) ||
+	    params->rq_wq_type == MLX5_WQ_TYPE_CYCLIC)
+		return params;
+	*copy = *params;
+	copy->rq_wq_type = MLX5_WQ_TYPE_CYCLIC;
+	return copy;
+}
+
+/*
+ * With rx_striding_rq, the RQ the consumer asked for in place of the
+ * channel's: entries of 1 << @bufs_log buffers, 1 << @buf_log bytes on from
+ * each other, a packet each - a striding RQ whose packets each fit a
+ * stride.  The host keeps its cyclic view of it, which it never posts.  Zero
+ * if the NIC cannot.
+ */
+static u32 mlx5e_dmq_strides(struct mlx5_core_dev *mdev,
+			     struct mlx5e_channel_param *cp, u32 bufs_log,
+			     u32 buf_log)
+{
+	void *rqwq = MLX5_ADDR_OF(rqc, cp->rq.rqc, wq);
+	u32 rq_log = MLX5_GET(wq, rqwq, log_wq_sz);
+	u32 min = MLX5_CAP_GEN(mdev, ext_stride_num_range) ?
+		  MLX5_MPWQE_LOG_NUM_STRIDES_EXT_BASE :
+		  MLX5_MPWQE_LOG_NUM_STRIDES_BASE;
+
+	if (!bufs_log)
+		return 0;
+	if (!MLX5_CAP_GEN(mdev, striding_rq) || bufs_log < min ||
+	    bufs_log > MLX5_MPWQE_LOG_NUM_STRIDES_MAX || bufs_log >= rq_log ||
+	    buf_log < MLX5_MPWQE_LOG_STRIDE_SZ_BASE ||
+	    buf_log > MLX5_MPWQE_LOG_STRIDE_SZ_MAX ||
+	    (1U << buf_log) < cp->rq.frags_info.arr[0].frag_size)
+		return 0;
+	MLX5_SET(wq, rqwq, wq_type, MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ);
+	MLX5_SET(wq, rqwq, log_wq_sz, rq_log - bufs_log);
+	MLX5_SET(wq, rqwq, log_wq_stride,
+		 order_base_2(sizeof(struct mlx5e_rx_wqe_ll) +
+			      sizeof(struct mlx5_wqe_data_seg)));
+	MLX5_SET(wq, rqwq, log_wqe_num_of_strides,
+		 bufs_log - MLX5_MPWQE_LOG_NUM_STRIDES_BASE);
+	MLX5_SET(wq, rqwq, log_wqe_stride_size,
+		 buf_log - MLX5_MPWQE_LOG_STRIDE_SZ_BASE);
+	return bufs_log;
+}
+
+/* What each ring takes, as the channel's params build it.  Only a plain
+ * cyclic RQ with one buffer a packet, or the consumer's striding one, and
+ * 64-byte CQEs: what a device that reads the format can run.  @params are
+ * mlx5e_dmq_params()'s.
+ */
+static int mlx5e_dmq_sizes(struct mlx5_core_dev *mdev,
+			   struct mlx5e_params *params,
 			   struct mlx5e_channel_param *cp,
+			   struct net_devmem_queue *q, u32 *bufs_log,
 			   struct net_dmq_layout *lay,
 			   struct netlink_ext_ack *extack)
 {
 	void *rqwq = MLX5_ADDR_OF(rqc, cp->rq.rqc, wq);
 	void *sqwq = MLX5_ADDR_OF(sqc, cp->xdp_sq.sqc, wq);
-	u32 rq_log = MLX5_GET(wq, rqwq, log_wq_sz);
-	u32 rq_stride = MLX5_GET(wq, rqwq, log_wq_stride);
+	u32 rq_log, rq_stride, buf_log = 0, bufs;
 	u32 cq_log = MLX5_GET(cqc, cp->rq.cqp.cqc, log_cq_size);
 	u32 sq_log = MLX5_GET(wq, sqwq, log_wq_sz);
 	u32 tx_cq_log = MLX5_GET(cqc, cp->xdp_sq.cqp.cqc, log_cq_size);
 	bool comp;
 
-	if (params->rq_wq_type != MLX5_WQ_TYPE_CYCLIC) {
-		NL_SET_ERR_MSG(extack, "needs the legacy RQ: turn off rx_striding_rq");
-		return -EOPNOTSUPP;
-	}
 	if (params->tx_min_inline_mode != MLX5_INLINE_MODE_NONE) {
 		NL_SET_ERR_MSG(extack, "the NIC wants headers inlined in sends");
 		return -EOPNOTSUPP;
@@ -81,6 +131,13 @@ static int mlx5e_dmq_sizes(struct mlx5e_params *params,
 		NL_SET_ERR_MSG(extack, "MTU too big for one buffer a packet");
 		return -EOPNOTSUPP;
 	}
+	bufs = q && MLX5E_GET_PFLAG(params, MLX5E_PFLAG_RX_STRIDING_RQ) ?
+	       net_dmq_rq_bufs_log(q, &buf_log) : 0;
+	bufs = mlx5e_dmq_strides(mdev, cp, bufs, buf_log);
+	if (bufs_log)
+		*bufs_log = bufs;
+	rq_log = MLX5_GET(wq, rqwq, log_wq_sz);
+	rq_stride = MLX5_GET(wq, rqwq, log_wq_stride);
 	if (MLX5_GET(cqc, cp->rq.cqp.cqc, cqe_sz) ||
 	    MLX5_GET(cqc, cp->xdp_sq.cqp.cqc, cqe_sz)) {
 		NL_SET_ERR_MSG(extack, "needs 64-byte CQEs");
@@ -133,9 +190,11 @@ int mlx5e_dmq_query(struct net_device *dev, int idx,
 	mutex_lock(&priv->state_lock);
 	params = priv->channels.params;
 	mutex_unlock(&priv->state_lock);
+	params.rq_wq_type = MLX5_WQ_TYPE_CYCLIC;
 	err = mlx5e_build_channel_param(priv->mdev, &params, &cfg, cp);
 	if (!err)
-		err = mlx5e_dmq_sizes(&params, cp, layout, extack);
+		err = mlx5e_dmq_sizes(priv->mdev, &params, cp, NULL, NULL,
+				      layout, extack);
 	kvfree(cp);
 	return err;
 }
@@ -301,20 +360,25 @@ int mlx5e_dmq_open(struct mlx5e_channel *c, struct mlx5e_params *params,
 	struct net_dmq_region r;
 	struct mlx5e_dmq_chan *d;
 	struct iosys_map *map;
-	u32 off = 0, end = 0, i;
+	u32 off = 0, end = 0, i, want, buf_log;
 	int err;
 
 	if (!q)
 		return 0;
 	if (xsk)
 		return -EBUSY;
-	err = mlx5e_dmq_sizes(params, cparam, &lay, NULL);
-	if (err)
-		return err;
-
 	d = kvzalloc_obj(*d);
 	if (!d)
 		return -ENOMEM;
+	err = mlx5e_dmq_sizes(c->mdev, params, cparam, q, &d->rq_bufs_log,
+			      &lay, NULL);
+	if (err)
+		goto err_free;
+	want = net_dmq_rq_bufs_log(q, &buf_log);
+	if (MLX5E_GET_PFLAG(params, MLX5E_PFLAG_RX_STRIDING_RQ) &&
+	    want != d->rq_bufs_log)
+		netdev_warn_once(c->netdev, "dmq: q%d: no striding RQ of 2^%u buffers of 2^%u bytes here, one buffer an entry\n",
+				 c->ix, want, buf_log);
 	d->q = q;
 	d->fmt = lay.fmt;
 	b = net_dmq_binding_drv_priv(net_dmq_binding(q));
@@ -497,6 +561,7 @@ void mlx5e_dmq_built(struct mlx5e_channel *c)
 	 */
 	m->frame_size = MLX5_SKB_FRAG_SZ(rq->buff.headroom + m->frag_size);
 	m->headroom = rq->buff.headroom;
+	m->rq_bufs_log = d->rq_bufs_log;
 
 	net_dmq_built(d->q, &info);
 }
