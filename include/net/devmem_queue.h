@@ -31,8 +31,6 @@ enum {
 	NET_DMQ_FMT_BNXT_P5,	/* BCM5750x (Thor) */
 	NET_DMQ_FMT_BNXT_P7,	/* BCM5760x (Thor2) */
 	NET_DMQ_FMT_MLX5_CQE_COMP,	/* RX CQ compressed, hash minis */
-	NET_DMQ_FMT_MLX5_MPW,		/* XDP SQ in multi-packet WQEs */
-	NET_DMQ_FMT_MLX5_CQE_COMP_MPW,
 	NET_DMQ_FMT_MAX,
 };
 
@@ -71,6 +69,7 @@ struct net_dmq_mlx5 {
 	 * net_dmq_bind_req asked; zero for one.
 	 */
 	u32 rq_bufs_log;
+	u32 tx_mpw;		/* the XDP SQ takes multi-packet WQEs */
 };
 
 /* NET_DMQ_FMT_BNXT_P5 and _P7: the rings, in order, and what fmt_priv holds.

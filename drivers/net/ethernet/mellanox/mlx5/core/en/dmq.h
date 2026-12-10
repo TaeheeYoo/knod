@@ -18,6 +18,7 @@ struct mlx5e_dmq_chan {
 	u32 bytes[NET_DMQ_MLX5_RINGS];
 	u32 fmt;
 	u32 rq_bufs_log;		/* striding: 1 << it packets an RQ entry */
+	bool tx_mpw;			/* the XDP SQ in multi-packet WQEs */
 	u32 mkey;
 	u32 pdn;
 	u32 uar;
@@ -26,8 +27,7 @@ struct mlx5e_dmq_chan {
 
 static inline bool mlx5e_dmq_fmt_comp(u32 fmt)
 {
-	return fmt == NET_DMQ_FMT_MLX5_CQE_COMP ||
-	       fmt == NET_DMQ_FMT_MLX5_CQE_COMP_MPW;
+	return fmt == NET_DMQ_FMT_MLX5_CQE_COMP;
 }
 
 /* The largest buffer an RQ entry of a device memory queue takes. */
