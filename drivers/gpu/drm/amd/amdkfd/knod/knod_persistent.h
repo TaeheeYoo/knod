@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gda.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500021
+#define KNOD_PERSIST_VERSION 0x4b500022
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -73,8 +73,6 @@
 #define KNOD_PERSIST_FMT_BNXT_P5 2	/* BCM5750x (Thor): csrc/bnxt.h */
 #define KNOD_PERSIST_FMT_BNXT_P7 3	/* BCM5760x (Thor2): csrc/bnxt.h */
 #define KNOD_PERSIST_FMT_MLX5_CQE_COMP 4	/* RX CQ compressed */
-#define KNOD_PERSIST_FMT_MLX5_MPW 5	/* XDP_TX in multi-packet WQEs */
-#define KNOD_PERSIST_FMT_MLX5_CQE_COMP_MPW 6
 /* db_key[]: what bnxt rings each of a queue's rings with, its index ORed in. */
 #define KNOD_PERSIST_DB_RQ 0
 #define KNOD_PERSIST_DB_RX_CQ 1
@@ -222,7 +220,7 @@ struct knod_persistent_gda {
 	__u32 tx_mkey_be;	/* already big endian */
 	__u32 tx_cq_log;
 	__u32 tx_gen;		/* as gen, for the SQ */
-	__u32 pad1;
+	__u32 tx_mpw;		/* mlx5: XDP_TX in multi-packet WQEs */
 	__u64 tx_packets;
 	__u64 tx_full;		/* XDP_TX dropped for want of SQ room */
 	/* The shader's: where the SQ and its CQ got to, and for which build. */
