@@ -147,12 +147,7 @@ static int mlx5e_dmq_sizes(struct mlx5_core_dev *mdev,
 	comp = MLX5_GET(cqc, cp->rq.cqp.cqc, cqe_comp_en) &&
 	       MLX5_GET(cqc, cp->rq.cqp.cqc, cqe_compression_layout) ==
 	       MLX5_CQE_COMPRESS_LAYOUT_ENHANCED;
-	if (MLX5E_GET_PFLAG(params, MLX5E_PFLAG_XDP_TX_MPWQE))
-		lay->fmt = comp ? NET_DMQ_FMT_MLX5_CQE_COMP_MPW :
-				  NET_DMQ_FMT_MLX5_MPW;
-	else
-		lay->fmt = comp ? NET_DMQ_FMT_MLX5_CQE_COMP :
-				  NET_DMQ_FMT_MLX5_CX5;
+	lay->fmt = comp ? NET_DMQ_FMT_MLX5_CQE_COMP : NET_DMQ_FMT_MLX5_CX5;
 	lay->nr_rings = NET_DMQ_MLX5_RINGS;
 	lay->ring[NET_DMQ_MLX5_RQ].bytes = 1U << (rq_log + rq_stride);
 	lay->ring[NET_DMQ_MLX5_RQ].max_posted = 1U << rq_log;
@@ -381,6 +376,7 @@ int mlx5e_dmq_open(struct mlx5e_channel *c, struct mlx5e_params *params,
 				 c->ix, want, buf_log);
 	d->q = q;
 	d->fmt = lay.fmt;
+	d->tx_mpw = MLX5E_GET_PFLAG(params, MLX5E_PFLAG_XDP_TX_MPWQE);
 	b = net_dmq_binding_drv_priv(net_dmq_binding(q));
 	d->pdn = b->pdn;
 	/* Where the consumer said, if it did and the ring still fits: the
@@ -562,6 +558,7 @@ void mlx5e_dmq_built(struct mlx5e_channel *c)
 	m->frame_size = MLX5_SKB_FRAG_SZ(rq->buff.headroom + m->frag_size);
 	m->headroom = rq->buff.headroom;
 	m->rq_bufs_log = d->rq_bufs_log;
+	m->tx_mpw = d->tx_mpw;
 
 	net_dmq_built(d->q, &info);
 }

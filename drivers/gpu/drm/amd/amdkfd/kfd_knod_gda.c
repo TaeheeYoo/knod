@@ -84,8 +84,6 @@ static_assert(NET_DMQ_FMT_MLX5_CX5 == KNOD_PERSIST_FMT_MLX5_CX5);
 static_assert(NET_DMQ_FMT_BNXT_P5 == KNOD_PERSIST_FMT_BNXT_P5);
 static_assert(NET_DMQ_FMT_BNXT_P7 == KNOD_PERSIST_FMT_BNXT_P7);
 static_assert(NET_DMQ_FMT_MLX5_CQE_COMP == KNOD_PERSIST_FMT_MLX5_CQE_COMP);
-static_assert(NET_DMQ_FMT_MLX5_MPW == KNOD_PERSIST_FMT_MLX5_MPW);
-static_assert(NET_DMQ_FMT_MLX5_CQE_COMP_MPW == KNOD_PERSIST_FMT_MLX5_CQE_COMP_MPW);
 static_assert(NET_DMQ_BNXT_RQ == KNOD_PERSIST_DB_RQ);
 static_assert(NET_DMQ_BNXT_RX_CQ == KNOD_PERSIST_DB_RX_CQ);
 static_assert(NET_DMQ_BNXT_SQ == KNOD_PERSIST_DB_SQ);
@@ -796,8 +794,6 @@ static const struct net_dmq_region *knod_gda_regions(u32 fmt, u32 *nr)
 	switch (fmt) {
 	case NET_DMQ_FMT_MLX5_CX5:
 	case NET_DMQ_FMT_MLX5_CQE_COMP:
-	case NET_DMQ_FMT_MLX5_MPW:
-	case NET_DMQ_FMT_MLX5_CQE_COMP_MPW:
 		*nr = ARRAY_SIZE(knod_gda_mlx5_regions);
 		return knod_gda_mlx5_regions;
 	case NET_DMQ_FMT_BNXT_P5:
@@ -1534,6 +1530,7 @@ static u32 knod_gda_entry_mlx5(struct knod_gda *g,
 	const struct net_dmq_mlx5 *m = (const void *)info->fmt_priv;
 
 	e->rq_bufs_log = m->rq_bufs_log;
+	e->tx_mpw = m->tx_mpw;
 	e->rq_log = ilog2(info->ring[NET_DMQ_MLX5_RQ].entries) + e->rq_bufs_log;
 	e->rq_log_stride = ilog2(info->ring[NET_DMQ_MLX5_RQ].stride);
 	e->cq_log = ilog2(info->ring[NET_DMQ_MLX5_RX_CQ].entries);
@@ -1559,6 +1556,7 @@ static u32 knod_gda_entry_bnxt(struct knod_gda *g,
 	int k;
 
 	e->rq_bufs_log = 0;
+	e->tx_mpw = 0;
 	e->rq_log = ilog2(b->rq_posted);
 	e->rq_ring_log = ilog2(info->ring[NET_DMQ_BNXT_RQ].entries);
 	e->rq_log_stride = ilog2(info->ring[NET_DMQ_BNXT_RQ].stride);
@@ -2958,10 +2956,6 @@ static const char *knod_gda_fmt_name(u32 fmt)
 		return "mlx5_cx5";
 	case NET_DMQ_FMT_MLX5_CQE_COMP:
 		return "mlx5_cqe_comp";
-	case NET_DMQ_FMT_MLX5_MPW:
-		return "mlx5_mpw";
-	case NET_DMQ_FMT_MLX5_CQE_COMP_MPW:
-		return "mlx5_cqe_comp_mpw";
 	case NET_DMQ_FMT_BNXT_P5:
 		return "bnxt_p5";
 	case NET_DMQ_FMT_BNXT_P7:
@@ -2993,8 +2987,6 @@ static void knod_gda_stats_next(struct seq_file *s, struct knod_gda *g,
 	switch (g->fmt) {
 	case NET_DMQ_FMT_MLX5_CX5:
 	case NET_DMQ_FMT_MLX5_CQE_COMP:
-	case NET_DMQ_FMT_MLX5_MPW:
-	case NET_DMQ_FMT_MLX5_CQE_COMP_MPW:
 		c = ring + (ci & mask) * 64;
 		seq_printf(s, "q%-2d next cqe %u: op 0x%x owner %u (shader's: %u) wqe %u bytes %u\n",
 			   q, ci & mask, READ_ONCE(c[63]) >> 4, READ_ONCE(c[63]) & 1,
@@ -3110,11 +3102,12 @@ static void knod_gda_stats_queue(struct seq_file *s, struct knod_gda *g,
 			   key[KNOD_PERSIST_DB_SQ] >> 32 & 0xfffff,
 			   key[KNOD_PERSIST_DB_TX_CQ] >> 32 & 0xfffff);
 	}
-	seq_printf(s, "q%-2d tx sq %llx pc %u cc %u ci %u dead %u gen %u/%u\n",
+	seq_printf(s, "q%-2d tx sq %llx pc %u cc %u ci %u dead %u gen %u/%u%s\n",
 		   q, KNOD_GDA_RD64(e, sq), KNOD_GDA_RD32(e, sq_pc),
 		   KNOD_GDA_RD32(e, sq_cc), KNOD_GDA_RD32(e, tx_ci),
 		   KNOD_GDA_RD32(e, tx_dead), KNOD_GDA_RD32(e, tx_posted_gen),
-		   KNOD_GDA_RD32(e, tx_gen));
+		   KNOD_GDA_RD32(e, tx_gen),
+		   KNOD_GDA_RD32(e, tx_mpw) ? ", multi-packet WQEs" : "");
 	/* What the shader spreads packets with, not the parameter: a frame
 	 * that leaves less than one stride of the page spare gets one offset,
 	 * which is no spreading at all.
