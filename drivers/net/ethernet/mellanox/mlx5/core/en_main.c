@@ -2934,6 +2934,7 @@ static int mlx5e_open_channel(struct mlx5e_priv *priv, int ix,
 {
 	struct net_device *netdev = priv->netdev;
 	struct mlx5e_channel_param *cparam;
+	struct mlx5e_params dmq_params;
 	struct mlx5_core_dev *mdev;
 	struct mlx5e_xsk_param xsk;
 	bool async_icosq_needed;
@@ -2962,6 +2963,7 @@ static int mlx5e_open_channel(struct mlx5e_priv *priv, int ix,
 		goto err_free;
 	}
 
+	params = mlx5e_dmq_params(netdev, ix, params, &dmq_params);
 	err = mlx5e_build_channel_param(mdev, params, qcfg, cparam);
 	if (err)
 		goto err_free;

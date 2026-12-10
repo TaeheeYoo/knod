@@ -2319,9 +2319,9 @@ static int set_pflag_rx_striding_rq(struct net_device *netdev, bool enable)
 	struct mlx5_core_dev *mdev = priv->mdev;
 	struct mlx5e_params new_params;
 
-	if (enable && netif_has_dmq(netdev)) {
-		netdev_warn(netdev, "handed over queues need the legacy RQ\n");
-		return -EOPNOTSUPP;
+	if (netif_has_dmq(netdev)) {
+		netdev_warn(netdev, "queues are handed over; release them to change rx_striding_rq\n");
+		return -EBUSY;
 	}
 
 	if (enable) {

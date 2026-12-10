@@ -43,6 +43,14 @@ static unsigned int knod_gda_stagger = 256;
 MODULE_PARM_DESC(knod_gda_stagger, "KNOD: bytes between the offsets packets start at, a power of two (0 = one offset)");
 module_param_named(knod_gda_stagger, knod_gda_stagger, uint, 0444);
 
+/* mlx5 with rx_striding_rq: RQ entries of 1 << KNOD_GDA_RQ_BUFS_LOG
+ * packets, a slot each.  The NIC reads an entry from VRAM for that many
+ * packets, not one each: on a 9060 XT XDP_DROP went from 112 Mpps to the
+ * wire's 146.  The stagger moves on an entry at a time, not a packet, so no
+ * more than it takes.
+ */
+#define KNOD_GDA_RQ_BUFS_LOG	3
+
 static void knod_gda_wake_worker(struct knod_gda *g)
 {
 	atomic_inc(&g->worker_events);
@@ -898,6 +906,10 @@ static int knod_gda_bind(struct knod_gda *g)
 		reqs[i].data = knod->buf[i]->mem->dmabuf;
 		reqs[i].nr_regions = nr_regions;
 		memcpy(reqs[i].region, regions, nr_regions * sizeof(*regions));
+		if (!knod_gda_fmt_bnxt(g->fmt)) {
+			reqs[i].rq_bufs_log = KNOD_GDA_RQ_BUFS_LOG;
+			reqs[i].rq_buf_log = g->slot_shift;
+		}
 	}
 	binding = net_devmem_bind_queues(g->knodev->netdev, reqs,
 					 g->nr_queues, &knod_gda_queue_ops, g,
@@ -923,6 +935,7 @@ static bool knod_gda_queue_ok(struct knod_gda *g, int i)
 {
 	const struct net_dmq_info *info = &g->q[i].info;
 	const struct net_dmq_bnxt *b = (const void *)info->fmt_priv;
+	const struct net_dmq_mlx5 *m = (const void *)info->fmt_priv;
 	const struct net_dmq_region *regions;
 	bool bnxt = knod_gda_fmt_bnxt(g->fmt);
 	u32 nr, r, entries, posted;
@@ -949,6 +962,11 @@ static bool knod_gda_queue_ok(struct knod_gda *g, int i)
 	 * per RQPOS slot.
 	 */
 	posted = info->ring[NET_DMQ_MLX5_RQ].entries;
+	if (!bnxt) {
+		if (m->rq_bufs_log > 16)
+			return false;
+		posted <<= m->rq_bufs_log;
+	}
 	if (bnxt) {
 		posted = b->rq_posted;
 		if (!posted || !is_power_of_2(posted) ||
@@ -1515,7 +1533,8 @@ static u32 knod_gda_entry_mlx5(struct knod_gda *g,
 {
 	const struct net_dmq_mlx5 *m = (const void *)info->fmt_priv;
 
-	e->rq_log = ilog2(info->ring[NET_DMQ_MLX5_RQ].entries);
+	e->rq_bufs_log = m->rq_bufs_log;
+	e->rq_log = ilog2(info->ring[NET_DMQ_MLX5_RQ].entries) + e->rq_bufs_log;
 	e->rq_log_stride = ilog2(info->ring[NET_DMQ_MLX5_RQ].stride);
 	e->cq_log = ilog2(info->ring[NET_DMQ_MLX5_RX_CQ].entries);
 	e->frag = m->frag_size;
@@ -1539,6 +1558,7 @@ static u32 knod_gda_entry_bnxt(struct knod_gda *g,
 	const struct net_dmq_bnxt *b = (const void *)info->fmt_priv;
 	int k;
 
+	e->rq_bufs_log = 0;
 	e->rq_log = ilog2(b->rq_posted);
 	e->rq_ring_log = ilog2(info->ring[NET_DMQ_BNXT_RQ].entries);
 	e->rq_log_stride = ilog2(info->ring[NET_DMQ_BNXT_RQ].stride);
@@ -3101,8 +3121,9 @@ static void knod_gda_stats_queue(struct seq_file *s, struct knod_gda *g,
 	 */
 	bounds = g->param ? readl((void __iomem *)
 				  &((struct knod_bpf_param *)g->param->kaddr)->queues[q].rx_bounds) : 0;
-	seq_printf(s, "q%-2d stagger %u x %u offsets, frame %u headroom %u\n",
+	seq_printf(s, "q%-2d stagger %u x %u offsets, %u packets an RQ entry, frame %u headroom %u\n",
 		   q, KNOD_GDA_RD32(e, stagger), KNOD_GDA_RD32(e, stagger_mask) + 1,
+		   1U << KNOD_GDA_RD32(e, rq_bufs_log),
 		   bounds >> 16, bounds & 0xffff);
 	knod_gda_stats_next(s, g, e, q);
 	knod_gda_stats_dbg(s, e, q);

@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gda.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500020
+#define KNOD_PERSIST_VERSION 0x4b500021
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -200,7 +200,10 @@ struct knod_persistent_gda {
 	 * ever posted; entry i holds page i & ((1 << rq_log) - 1).
 	 */
 	__u32 rq_ring_log;
-	__u32 pad2;
+	/* mlx5: an RQ entry takes 1 << rq_bufs_log packets, page i entry
+	 * i >> rq_bufs_log's; rq_log counts pages.
+	 */
+	__u32 rq_bufs_log;
 	__u64 db_key[KNOD_PERSIST_DB_KEYS];
 	__u64 rx_base;		/* the RX buffer, page 0 */
 	__u32 ci;		/* CQ consumer index, carried over */
