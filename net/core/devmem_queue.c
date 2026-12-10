@@ -30,6 +30,8 @@ struct net_devmem_queue {
 	struct iosys_map rings_map;
 	u32 nr_regions;
 	struct net_dmq_region region[NET_DMQ_RINGS_MAX];
+	u32 rq_bufs_log;
+	u32 rq_buf_log;
 	struct net_dmq_info info;
 	bool built;
 	bool running;
@@ -384,6 +386,8 @@ net_devmem_bind_queues(struct net_device *dev,
 		get_dma_buf(q->rings);
 		get_dma_buf(q->data);
 		q->nr_regions = reqs[i].nr_regions;
+		q->rq_bufs_log = reqs[i].rq_bufs_log;
+		q->rq_buf_log = reqs[i].rq_buf_log;
 		memcpy(q->region, reqs[i].region,
 		       q->nr_regions * sizeof(q->region[0]));
 		for (j = 0; j < i; j++) {
@@ -580,6 +584,16 @@ bool net_dmq_region(struct net_devmem_queue *q, u32 ring,
 	return true;
 }
 EXPORT_SYMBOL_GPL(net_dmq_region);
+
+/* The RQ entries the consumer asked for: 1 << the return's buffers, each
+ * 1 << *@buf_log bytes on from the last.
+ */
+u32 net_dmq_rq_bufs_log(struct net_devmem_queue *q, u32 *buf_log)
+{
+	*buf_log = q->rq_buf_log;
+	return q->rq_bufs_log;
+}
+EXPORT_SYMBOL_GPL(net_dmq_rq_bufs_log);
 
 void *net_dmq_binding_drv_priv(struct net_devmem_queue_binding *binding)
 {

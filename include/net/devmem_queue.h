@@ -67,6 +67,10 @@ struct net_dmq_mlx5 {
 	u32 frag_size;		/* an RQ entry's byte count */
 	u32 frame_size;		/* the room a packet has in its page */
 	u32 headroom;
+	/* An RQ entry takes 1 << rq_bufs_log packets, a buffer each, as
+	 * net_dmq_bind_req asked; zero for one.
+	 */
+	u32 rq_bufs_log;
 };
 
 /* NET_DMQ_FMT_BNXT_P5 and _P7: the rings, in order, and what fmt_priv holds.
@@ -158,6 +162,12 @@ struct net_dmq_bind_req {
 	struct dma_buf *data;
 	u32 nr_regions;
 	struct net_dmq_region region[NET_DMQ_RINGS_MAX];
+	/* RQ entries of 1 << rq_bufs_log buffers, each 1 << rq_buf_log bytes
+	 * on from the last, where the NIC has them; zero for one buffer an
+	 * entry.  The info's fmt_priv says what the queue got.
+	 */
+	u32 rq_bufs_log;
+	u32 rq_buf_log;
 };
 
 #if IS_ENABLED(CONFIG_NET_DEVMEM)
@@ -192,6 +202,7 @@ struct iosys_map *net_dmq_rings_map(struct net_devmem_queue *q);
 /* The consumer's region for @ring, or false to lay it out at will. */
 bool net_dmq_region(struct net_devmem_queue *q, u32 ring,
 		    struct net_dmq_region *region);
+u32 net_dmq_rq_bufs_log(struct net_devmem_queue *q, u32 *buf_log);
 void *net_dmq_binding_drv_priv(struct net_devmem_queue_binding *binding);
 void net_dmq_binding_set_drv_priv(struct net_devmem_queue_binding *binding,
 				  void *drv_priv);
