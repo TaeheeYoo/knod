@@ -216,6 +216,14 @@ enum knod_branch_type {
 	KNOD_BR_FORWARD_GOTO,	/* forward jump crossing other branch scopes */
 };
 
+enum knod_minmax {
+	KNOD_MINMAX_NONE,
+	KNOD_MINMAX_UMIN,
+	KNOD_MINMAX_UMAX,
+	KNOD_MINMAX_SMIN,
+	KNOD_MINMAX_SMAX,
+};
+
 #define KNOD_META_INSNS		1024
 /* An ordered program's gate, and the insn's own. */
 #define KNOD_META_CALLEES	2
@@ -255,6 +263,10 @@ struct knod_insn_meta {
 	bool percpu_rmw_uniform;
 	/* The lookup a keyed order is by: its key, hashed, is the lane's. */
 	bool order_key;
+	/* A store that keeps a map value at its least or most: the atomic it
+	 * goes out as (knod_bpf_plan_minmax()).
+	 */
+	u8 minmax;
 
 	/* The blob routine this meta calls, and where in its code the call's
 	 * offset goes.  The program carries one copy of each routine, after

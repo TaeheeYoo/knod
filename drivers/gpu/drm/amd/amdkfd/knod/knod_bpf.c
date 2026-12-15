@@ -305,12 +305,29 @@ static void knod_bpf_gpu_mem_fence(struct knod_bpf_priv *priv)
 
 #include "knod_persistent.h"
 
+/* An atomic whose result does not depend on its order: an add, and, or or
+ * xor, without BPF_FETCH to give back what was there.
+ */
+static bool knod_bpf_atomic_commutes(const struct knod_insn_meta *meta)
+{
+	switch (meta->insn.imm) {
+	case BPF_ADD:
+	case BPF_AND:
+	case BPF_OR:
+	case BPF_XOR:
+		return true;
+	default:
+		return false;
+	}
+}
+
 /*
  * Whether one packet's run can change what another's sees: a map element
  * inserted or deleted, or a map value written other than by the atomic add a
- * percpu counter is folded into, or an atomic other than an add.  An addition
- * lands the same in any order; nothing else does, so a program doing any of
- * it runs behind the ordered engine, which keeps a flow's packets in order.
+ * percpu counter is folded into, or an atomic whose order matters.  An add,
+ * and, or or xor lands the same in any order; nothing else does, so a program
+ * doing any of it runs behind the ordered engine, which keeps a flow's
+ * packets in order.
  */
 static bool knod_bpf_needs_order(const struct knod_prog *knod_prog)
 {
@@ -325,12 +342,13 @@ static bool knod_bpf_needs_order(const struct knod_prog *knod_prog)
 		class = BPF_CLASS(meta->insn.code);
 		mode = BPF_MODE(meta->insn.code);
 		if (class == BPF_STX && mode == BPF_ATOMIC) {
-			if (meta->insn.imm != BPF_ADD)
+			if (!knod_bpf_atomic_commutes(meta))
 				return true;
 			continue;
 		}
 		if ((class == BPF_ST || class == BPF_STX) &&
-		    meta->ptr.type == PTR_TO_MAP_VALUE && !meta->percpu_rmw_add)
+		    meta->ptr.type == PTR_TO_MAP_VALUE &&
+		    !meta->percpu_rmw_add && !meta->minmax)
 			return true;
 	}
 	return false;
@@ -627,9 +645,9 @@ static bool knod_bpf_writes_map(const struct knod_insn_meta *meta,
 	if (class != BPF_ST && class != BPF_STX)
 		return false;
 	if (BPF_MODE(meta->insn.code) == BPF_ATOMIC) {
-		if (meta->insn.imm == BPF_ADD)
+		if (knod_bpf_atomic_commutes(meta))
 			return false;
-	} else if (meta->percpu_rmw_add) {
+	} else if (meta->percpu_rmw_add || meta->minmax) {
 		return false;
 	}
 	if (!meta->ptr.type)
@@ -6829,6 +6847,193 @@ static void knod_bpf_emit_subprog_keep(struct knod_bpf_priv *priv,
 	}
 }
 
+/* What a store guarded by @j keeps its place at, @rx the value it stores:
+ * @j jumps over the store, so the store happens where @j's test fails.
+ */
+static u8 knod_bpf_minmax_kind(const struct knod_insn_meta *j, int rx)
+{
+	bool x_first = j->insn.dst_reg == rx;
+
+	switch (BPF_OP(j->insn.code)) {
+	case BPF_JGT:
+	case BPF_JGE:
+		return x_first ? KNOD_MINMAX_UMIN : KNOD_MINMAX_UMAX;
+	case BPF_JLT:
+	case BPF_JLE:
+		return x_first ? KNOD_MINMAX_UMAX : KNOD_MINMAX_UMIN;
+	case BPF_JSGT:
+	case BPF_JSGE:
+		return x_first ? KNOD_MINMAX_SMIN : KNOD_MINMAX_SMAX;
+	case BPF_JSLT:
+	case BPF_JSLE:
+		return x_first ? KNOD_MINMAX_SMAX : KNOD_MINMAX_SMIN;
+	default:
+		return KNOD_MINMAX_NONE;
+	}
+}
+
+/* Whether @s's place in its map value is aligned to its size, as an atomic
+ * has to be: an element's value starts where its map lays it out, and @s's
+ * offset into it has to be known.
+ */
+static bool knod_bpf_value_aligned(const struct knod_insn_meta *s)
+{
+	const struct bpf_reg_state *reg = &s->dreg.reg;
+	int size = bpf_size_to_bytes(BPF_SIZE(s->insn.code));
+	const struct bpf_map *map = reg->map_ptr;
+	u64 bias;
+
+	if (!map || !tnum_is_const(reg->var_off))
+		return false;
+	bias = reg->var_off.value + s->insn.off;
+	if (knod_bpf_map_type_hash(map->map_type))
+		return !((knod_bpf_hash_value_off(map->key_size) + bias) &
+			 (size - 1));
+	if (map->map_type == BPF_MAP_TYPE_ARRAY ||
+	    map->map_type == BPF_MAP_TYPE_PERCPU_ARRAY)
+		return !(map->value_size & (size - 1)) && !(bias & (size - 1));
+	return false;
+}
+
+/* Whether anything but @from's own fall through reaches BPF insn @to. */
+static bool knod_bpf_jumped_to(struct knod_insn_meta **by_idx, int n, int to,
+			       int from)
+{
+	int i, s, ns, succ[2];
+
+	for (i = 0; i < n; i++) {
+		if (!by_idx[i] || i == from)
+			continue;
+		ns = knod_bpf_succ(by_idx, n, i, succ);
+		for (s = 0; s < ns; s++)
+			if (succ[s] == to)
+				return true;
+	}
+	return false;
+}
+
+/*
+ * A map value kept at its least or most, `if (x > *p) *p = x;` as clang
+ * writes it - the load, the jump over the store, the store - goes out as the
+ * store's atomic max (min for <), the jump kept.  The value only moves one
+ * way, so a lane that skips on a stale read skips rightly, and the atomic
+ * lands the same in any order: the store needs no ordering, and on a percpu
+ * value a queue's lanes no longer lose all but one of theirs.  Only where the
+ * load's value goes nowhere else and nothing jumps into the three.
+ */
+static int knod_bpf_plan_minmax(struct knod_prog *knod_prog)
+{
+	int n = knod_prog->n_insns, i, rx, rv, next;
+	struct knod_insn_meta **by_idx, *s, *j, *l;
+	struct knod_live *live = NULL;
+	u8 kind;
+
+	list_for_each_entry(s, &knod_prog->insns, l)
+		s->minmax = KNOD_MINMAX_NONE;
+	by_idx = knod_bpf_by_idx(knod_prog);
+	if (!by_idx)
+		return -ENOMEM;
+
+	for (i = 2; i < n; i++) {
+		s = by_idx[i];
+		j = by_idx[i - 1];
+		l = by_idx[i - 2];
+		if (!s || !j || !l)
+			continue;
+		if (BPF_CLASS(s->insn.code) != BPF_STX ||
+		    BPF_MODE(s->insn.code) != BPF_MEM ||
+		    s->ptr.type != PTR_TO_MAP_VALUE || s->percpu_rmw_add ||
+		    !knod_bpf_value_aligned(s))
+			continue;
+		/* A word compared as a word, a double word as one. */
+		if (!((BPF_SIZE(s->insn.code) == BPF_W &&
+		       BPF_CLASS(j->insn.code) == BPF_JMP32) ||
+		      (BPF_SIZE(s->insn.code) == BPF_DW &&
+		       BPF_CLASS(j->insn.code) == BPF_JMP)))
+			continue;
+		if (BPF_SRC(j->insn.code) != BPF_X || j->insn.off != 1)
+			continue;
+		if (BPF_CLASS(l->insn.code) != BPF_LDX ||
+		    BPF_MODE(l->insn.code) != BPF_MEM ||
+		    BPF_SIZE(l->insn.code) != BPF_SIZE(s->insn.code) ||
+		    !knod_bpf_same_place(l, s))
+			continue;
+		rx = s->insn.src_reg;
+		rv = l->insn.dst_reg;
+		if (rv == rx || rv == s->insn.dst_reg ||
+		    !((j->insn.dst_reg == rx && j->insn.src_reg == rv) ||
+		      (j->insn.dst_reg == rv && j->insn.src_reg == rx)))
+			continue;
+		kind = knod_bpf_minmax_kind(j, rx);
+		if (kind == KNOD_MINMAX_NONE)
+			continue;
+		if (knod_bpf_jumped_to(by_idx, n, i - 1, i - 2) ||
+		    knod_bpf_jumped_to(by_idx, n, i, i - 1))
+			continue;
+		if (!live) {
+			live = knod_bpf_liveness(knod_prog, by_idx);
+			if (!live) {
+				kvfree(by_idx);
+				return -ENOMEM;
+			}
+		}
+		for (next = i + 1; next < n && !by_idx[next]; next++)
+			;
+		if (next < n && (live[next].regs & BIT(rv)))
+			continue;
+		s->minmax = kind;
+	}
+
+	kvfree(live);
+	kvfree(by_idx);
+	return 0;
+}
+
+static void knod_bpf_emit_minmax(struct knod_bpf_priv *priv,
+				 struct knod_insn_meta *meta)
+{
+	struct amdgcn_param32 vdst, addr = bpf_reg64[meta->insn.dst_reg].lo,
+			      data = bpf_reg64[meta->insn.src_reg].lo;
+	bool dw = BPF_SIZE(meta->insn.code) == BPF_DW;
+	short off = meta->insn.off;
+
+	knod_vset32(&vdst, KNOD_AMDGPU_TMP_VREG0_LO);
+	switch (meta->minmax) {
+	case KNOD_MINMAX_UMIN:
+		if (dw)
+			knod_emit(priv, meta, global_atomic_umin_x2, vdst, addr,
+				  data, off, 0);
+		else
+			knod_emit(priv, meta, global_atomic_umin, vdst, addr,
+				  data, off, 0);
+		break;
+	case KNOD_MINMAX_UMAX:
+		if (dw)
+			knod_emit(priv, meta, global_atomic_umax_x2, vdst, addr,
+				  data, off, 0);
+		else
+			knod_emit(priv, meta, global_atomic_umax, vdst, addr,
+				  data, off, 0);
+		break;
+	case KNOD_MINMAX_SMIN:
+		if (dw)
+			knod_emit(priv, meta, global_atomic_smin_x2, vdst, addr,
+				  data, off, 0);
+		else
+			knod_emit(priv, meta, global_atomic_smin, vdst, addr,
+				  data, off, 0);
+		break;
+	case KNOD_MINMAX_SMAX:
+		if (dw)
+			knod_emit(priv, meta, global_atomic_smax_x2, vdst, addr,
+				  data, off, 0);
+		else
+			knod_emit(priv, meta, global_atomic_smax, vdst, addr,
+				  data, off, 0);
+		break;
+	}
+}
+
 static int knod_bpf_jit(struct knod_dev *knodev,
 			struct knod_prog *knod_prog)
 {
@@ -6894,6 +7099,9 @@ static int knod_bpf_jit(struct knod_dev *knodev,
 	 */
 	knod_prog->lds_bytes = ALIGN((knod_prog->max_stack_off + 4) *
 				     priv->wg_size, 1024);
+	ret = knod_bpf_plan_minmax(knod_prog);
+	if (ret)
+		return ret;
 	/* A stack the workgroup's LDS cannot hold goes to scratch, slower but
 	 * of any depth.
 	 */
@@ -6986,6 +7194,10 @@ static int knod_bpf_jit(struct knod_dev *knodev,
 
 		if (meta->percpu_rmw_add) {
 			knod_bpf_emit_percpu_add(priv, meta);
+			goto insn_emitted;
+		}
+		if (meta->minmax) {
+			knod_bpf_emit_minmax(priv, meta);
 			goto insn_emitted;
 		}
 		if (meta->flags & FLAG_INSN_SUBPROG_RET) {
@@ -7619,6 +7831,57 @@ static int knod_bpf_jit(struct knod_dev *knodev,
 					knod_emit(priv, meta, global_atomic_add,
 						  v_tmp, bpf_reg64[d].lo,
 						  bpf_reg64[s].lo, off, 0);
+				}
+			} else if (!is_dw) {
+				/* A word: the word's own atomic, which neither
+				 * touches the word after it nor wants the pair
+				 * aligned to eight.
+				 */
+				struct amdgcn_param32 vdst, data_p, zero;
+
+				if (fetch) {
+					vdst = bpf_reg64[s].lo;
+				} else {
+					knod_vset32(&vdst,
+						KNOD_AMDGPU_TMP_VREG0_LO);
+				}
+				data_p = bpf_reg64[s].lo;
+
+				switch (atomic_op) {
+				case BPF_ADD:
+					knod_emit(priv, meta, global_atomic_add,
+						  vdst, bpf_reg64[d].lo, data_p,
+						  off, fetch);
+					break;
+				case BPF_AND:
+					knod_emit(priv, meta, global_atomic_and,
+						  vdst, bpf_reg64[d].lo, data_p,
+						  off, fetch);
+					break;
+				case BPF_OR:
+					knod_emit(priv, meta, global_atomic_or,
+						  vdst, bpf_reg64[d].lo, data_p,
+						  off, fetch);
+					break;
+				case BPF_XOR:
+					knod_emit(priv, meta, global_atomic_xor,
+						  vdst, bpf_reg64[d].lo, data_p,
+						  off, fetch);
+					break;
+				default: /* BPF_XCHG */
+					knod_emit(priv, meta, global_atomic_swap,
+						  vdst, bpf_reg64[d].lo, data_p,
+						  off, fetch);
+					break;
+				}
+				knod_wait_vmcnt(priv, meta);
+				/* The old word, zero extended as a 32-bit
+				 * load's would be.
+				 */
+				if (fetch) {
+					knod_iset32(&zero, 0);
+					knod_mov32(priv, meta, bpf_reg64[s].hi,
+						   zero);
 				}
 			} else {
 				/* 64-bit: AND, OR, XOR, XCHG, or fetch ops */
