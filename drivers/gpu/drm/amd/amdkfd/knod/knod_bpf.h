@@ -415,6 +415,12 @@ struct knod_prog {
 	 * it waits on rather than its flow; when none, why.
 	 */
 	u8 order_nkeys;
+	/* The first @order_nsites are hashed where they are looked up; the
+	 * rest the gate hashes from the stack, a place and size each.
+	 */
+	u8 order_nsites;
+	s16 order_slot_off[KNOD_BLOB_GATE_KEYS];
+	u8 order_slot_size[KNOD_BLOB_GATE_KEYS];
 	/* Which of those keys, a bit each, a lane at the gate may yet write,
 	 * and one held in each of @gate_saves.
 	 */
