@@ -139,6 +139,11 @@ static_assert(KNOD_BPF_VREG_END <= KNOD_BLOB_PRO_OFF_VREG);
  */
 #define KNOD_BPF_VGPR_COUNT		ALIGN(KNOD_AMDGPU_TMP_VREG_MAX + 1 + \
 					      2 * KNOD_GATE_SNAP_REGS, 4)
+/* An ordered program's keys for the gate, down from the top of where it keeps
+ * registers for a parked lane, which they share.
+ */
+#define KNOD_BPF_KEY_VREG(i)		(KNOD_AMDGPU_TMP_VREG_MAX + \
+					 2 * KNOD_GATE_SNAP_REGS - (i))
 static_assert(KNOD_BLOB_PRO_PAGE_IDX_VREG < KNOD_AMDGPU_RDNA_LDS_VREG0);
 static_assert(KNOD_BLOB_PRO_PAGE_BASE_VREG + 1 < KNOD_AMDGPU_RDNA_LDS_VREG0);
 /* A call's arguments: the descriptor, the key and the value. */
@@ -734,74 +739,152 @@ static void knod_order_flow_why(struct knod_prog *knod_prog, const char *why,
 	knod_prog->order_flow_why_at = at ? at->bpf_insn_idx : -1;
 }
 
-/*
- * Whether packets can wait for those with their key rather than their flow:
- * every access to the ordered maps after G by G's key, which nothing writes
- * meanwhile, and behind G.  Every lane that touches them then touches the
- * elements of G's key, so packets of one flow that look up different keys go
- * on together, and packets of different flows that look up the same key wait
- * for each other.  Otherwise the flow, the NIC's RSS hash, stands in for the
- * key.
+/* A map call whose key is a place on the stack known here. */
+static bool knod_bpf_key_on_stack(const struct knod_insn_meta *meta)
+{
+	return meta->call_map && meta->kreg.reg.type == PTR_TO_STACK &&
+	       !meta->kreg.var_off;
+}
+
+/* Whether @m may write any of @size bytes of stack from @off: to the byte for
+ * a plain store, which the liveness's eight-byte slots would take a key's
+ * neighbour for.
  */
-static void knod_bpf_plan_order_key(struct knod_prog *knod_prog,
-				    const struct bpf_map *const *maps, int n,
-				    struct knod_insn_meta *g,
-				    struct knod_insn_meta **by_idx,
-				    unsigned long *seen, int *stack)
+static bool knod_bpf_writes_key(const struct knod_insn_meta *m, int off,
+				int size)
 {
 	struct knod_live use, kill, write;
-	struct knod_insn_meta *meta;
-	bool after = false;
+	u8 class = BPF_CLASS(m->insn.code);
+	int woff, wsize;
 	u64 key = 0;
 
-	if (!is_mbpf_map_call(g) || !g->call_map ||
-	    g->kreg.reg.type != PTR_TO_STACK || g->kreg.var_off) {
-		knod_order_flow_why(knod_prog,
-				    "the first read is not by a key on the stack",
-				    g);
+	if ((class == BPF_ST || class == BPF_STX) &&
+	    BPF_MODE(m->insn.code) == BPF_MEM &&
+	    m->ptr.type == PTR_TO_STACK && !m->dreg.var_off) {
+		woff = m->dreg.stack_off + m->insn.off;
+		wsize = bpf_size_to_bytes(BPF_SIZE(m->insn.code));
+		return woff < off + size && off < woff + wsize;
+	}
+	if (!knod_bpf_use_def(m, &use, &kill, &write))
+		return true;
+	knod_live_stack(&key, off, size, false);
+	return write.stack & key;
+}
+
+/*
+ * Whether packets can wait on the keys they look up rather than on their
+ * flow: every lookup of the ordered maps from G up to P, @g to @p, by a key
+ * on the stack, few enough to keep, and every access to them from P on by
+ * one of those keys - the same place and size, looked up on every way there
+ * and not written since.  A lane's keys at the gate are then all it can
+ * touch after it, so packets that share none go on together, those of one
+ * flow too, and those of different flows that share one wait for each other.
+ * Otherwise the flow, the NIC's RSS hash, stands in for the keys.
+ */
+static void knod_bpf_plan_order_keys(struct knod_prog *knod_prog,
+				     const struct bpf_map *const *maps, int n,
+				     struct knod_insn_meta *g,
+				     struct knod_insn_meta *p,
+				     struct knod_insn_meta *const *held,
+				     struct knod_insn_meta **by_idx,
+				     unsigned long *seen, int *stack)
+{
+	struct knod_insn_meta *sites[KNOD_BLOB_GATE_KEYS], *meta, *m, *s;
+	int nsites = 0, room, i, k, ni = knod_prog->n_insns;
+	u8 writes, at = 0, from[KNOD_GATE_SAVES] = {};
+	bool found;
+
+	/* The keys share the keeping place with what the resume point keeps. */
+	room = 2 * KNOD_GATE_SNAP_REGS -
+	       2 * (hweight16(knod_prog->gate_snap) +
+		    hweight64(knod_prog->gate_snap_stack));
+
+	for (meta = g; meta != p; meta = list_next_entry(meta, l)) {
+		if (!is_mbpf_map_call(meta) ||
+		    !knod_bpf_ordered_access(meta, maps, n, false))
+			continue;
+		if (!knod_bpf_key_on_stack(meta)) {
+			knod_order_flow_why(knod_prog,
+					    "a lookup by a key not on the stack",
+					    meta);
+			return;
+		}
+		if (nsites == KNOD_BLOB_GATE_KEYS || nsites == room) {
+			knod_order_flow_why(knod_prog,
+					    "too many lookups before the gate",
+					    meta);
+			return;
+		}
+		sites[nsites++] = meta;
+	}
+	if (!nsites) {
+		knod_order_flow_why(knod_prog, "no lookup before the gate", p);
 		return;
 	}
-	knod_live_stack(&key, g->kreg.stack_off, g->call_map->key_size, false);
 
-	list_for_each_entry(meta, &knod_prog->insns, l) {
-		after |= meta == g;
-		if (!after)
+	meta = p;
+	list_for_each_entry_from(meta, &knod_prog->insns, l) {
+		if (!is_mbpf_map_call(meta) ||
+		    !knod_bpf_ordered_access(meta, maps, n, false))
 			continue;
-		if (!knod_bpf_use_def(meta, &use, &kill, &write)) {
-			knod_order_flow_why(knod_prog,
-					    "a write to a place not known", meta);
-			return;
+		found = false;
+		for (i = nsites - 1; i >= 0 && !found &&
+		     knod_bpf_key_on_stack(meta); i--) {
+			s = sites[i];
+			if (s->kreg.stack_off != meta->kreg.stack_off ||
+			    s->call_map->key_size != meta->call_map->key_size ||
+			    !knod_bpf_dominates(by_idx, ni, s->bpf_insn_idx,
+						meta->bpf_insn_idx, seen, stack))
+				continue;
+			found = true;
+			for (m = list_next_entry(s, l); m != meta;
+			     m = list_next_entry(m, l))
+				if (knod_bpf_writes_key(m, s->kreg.stack_off,
+						       s->call_map->key_size)) {
+					found = false;
+					break;
+				}
 		}
-		if (write.stack & key) {
+		if (!found) {
 			knod_order_flow_why(knod_prog,
-					    "the key is written after its lookup",
-					    meta);
-			return;
-		}
-		if (!knod_bpf_ordered_access(meta, maps, n, false))
-			continue;
-		if (is_mbpf_map_call(meta) &&
-		    (!meta->call_map ||
-		     meta->call_map->key_size != g->call_map->key_size ||
-		     meta->kreg.reg.type != PTR_TO_STACK ||
-		     meta->kreg.var_off ||
-		     meta->kreg.stack_off != g->kreg.stack_off)) {
-			knod_order_flow_why(knod_prog, "an access by another key",
-					    meta);
-			return;
-		}
-		if (meta->bpf_insn_idx < 0 ||
-		    !knod_bpf_dominates(by_idx, knod_prog->n_insns,
-					g->bpf_insn_idx, meta->bpf_insn_idx,
-					seen, stack)) {
-			knod_order_flow_why(knod_prog,
-					    "an access not behind the first read",
+					    "an access by a key not looked up before the gate",
 					    meta);
 			return;
 		}
 	}
-	knod_prog->order_keyed = true;
-	g->order_key = true;
+
+	/*
+	 * Which keys each lane may yet write: a write after the gate, by a
+	 * call, writes the key it was matched to; through a value, any key
+	 * looked up in that map.  A lane at the gate may make any of them, one
+	 * held in an exec save those from where it comes back in.
+	 */
+	meta = p;
+	list_for_each_entry_from(meta, &knod_prog->insns, l) {
+		if (!knod_bpf_ordered_access(meta, maps, n, true))
+			continue;
+		writes = 0;
+		for (i = nsites - 1; i >= 0; i--) {
+			s = sites[i];
+			if (is_mbpf_map_call(meta) ?
+			    s->kreg.stack_off == meta->kreg.stack_off &&
+			    s->call_map->key_size == meta->call_map->key_size :
+			    s->call_map == meta->ptr.map_ptr)
+				writes |= BIT(i);
+		}
+		at |= writes;
+		for (k = 0; k < knod_prog->n_gate_saves; k++)
+			if (meta->linear_idx >=
+			    held[k]->merge_point->linear_idx)
+				from[k] |= writes;
+	}
+
+	knod_prog->gate_writes = at;
+	for (k = 0; k < knod_prog->n_gate_saves; k++)
+		knod_prog->gate_save_writes[k] = from[k];
+	knod_prog->order_nkeys = nsites;
+	for (i = 0; i < nsites; i++)
+		sites[i]->order_key = i + 1;
 }
 
 static void knod_bpf_plan_order(struct knod_prog *knod_prog)
@@ -826,7 +909,7 @@ static void knod_bpf_plan_order(struct knod_prog *knod_prog)
 	knod_prog->order_why_r = -1;
 	knod_prog->order_why_regs = 0;
 	knod_prog->order_why_stack = 0;
-	knod_prog->order_keyed = false;
+	knod_prog->order_nkeys = 0;
 	knod_order_flow_why(knod_prog, NULL, NULL);
 
 	/* The maps whose order matters: the ones written other than by an
@@ -835,7 +918,7 @@ static void knod_bpf_plan_order(struct knod_prog *knod_prog)
 	list_for_each_entry(meta, &knod_prog->insns, l) {
 		const struct bpf_map *map = NULL;
 
-		meta->order_key = false;
+		meta->order_key = 0;
 		if (!knod_bpf_writes_map(meta, NULL))
 			continue;
 		map = is_mbpf_helper_call(meta) ? meta->call_map :
@@ -986,7 +1069,8 @@ static void knod_bpf_plan_order(struct knod_prog *knod_prog)
 	knod_prog->gate_at = p;
 	knod_prog->gate_reach = g;
 	knod_prog->resume_at = r;
-	knod_bpf_plan_order_key(knod_prog, maps, n, g, by_idx, seen, stack);
+	knod_bpf_plan_order_keys(knod_prog, maps, n, g, p, held, by_idx, seen,
+				 stack);
 	pr_debug("knod_bpf: ordered at bpf#%d, reads at bpf#%d, resumes at bpf#%d\n",
 		 p->bpf_insn_idx, g->bpf_insn_idx, r->bpf_insn_idx);
 out:
@@ -5222,19 +5306,20 @@ static bool knod_bpf_map_blob_kind(const struct knod_bpf_map_obj *obj,
 }
 
 /*
- * The lookup a keyed order is by: the key just gathered for the call, from v2
- * on, hashed into the top of the lane's rank, where the gate finds it.
- * Multiplied after every dword, so the top bits take in all of them.
+ * A lookup whose key the gate is given: the key just gathered for the call,
+ * from v2 on, hashed into its place.  Multiplied after every dword, so the
+ * top bits take in all of them; the top one off, so it is never
+ * KNOD_BLOB_KEY_NONE.
  */
 static void knod_bpf_emit_order_key(struct knod_bpf_priv *priv,
 				    struct knod_insn_meta *meta, int dwords)
 {
-	struct amdgcn_param32 h, k, d, rank, imm;
+	struct amdgcn_param32 h, k, d, key, imm;
 	int i;
 
 	knod_vset32(&h, KNOD_AMDGPU_TMP_VREG0_LO);
 	knod_vset32(&k, KNOD_AMDGPU_TMP_VREG0_HI);
-	knod_vset32(&rank, KNOD_BLOB_PRO_RANK_VREG);
+	knod_vset32(&key, KNOD_BPF_KEY_VREG(meta->order_key - 1));
 	knod_iset32(&imm, 0x9e3779b1);
 	knod_emit(priv, meta, v_mov_b32_e32, k, imm);
 	for (i = 0; i < dwords; i++) {
@@ -5243,9 +5328,8 @@ static void knod_bpf_emit_order_key(struct knod_bpf_priv *priv,
 			knod_emit(priv, meta, v_xor_b32_e32, h, d, h);
 		knod_emit(priv, meta, v_mul_lo_u32, h, i ? h : d, k);
 	}
-	knod_iset32(&imm, ~0u << KNOD_BLOB_RANK_KEY_SHIFT);
-	knod_emit(priv, meta, v_mov_b32_e32, k, imm);
-	knod_emit(priv, meta, v_bfi_b32, rank, k, h, rank);
+	knod_iset32(&imm, 0x7fffffff);
+	knod_emit(priv, meta, v_and_b32_e32, key, imm, h);
 }
 
 /* Call the prebuilt routine for this map, by the calling convention
@@ -6623,15 +6707,39 @@ static void knod_bpf_emit_gate(struct knod_bpf_priv *priv,
 			       struct knod_insn_meta *meta)
 {
 	struct amdgcn_param32 pass, zero, bit, rank, arg, v0;
-	u32 branch, i, n;
+	u32 i;
 
 	knod_sset32(&pass, KNOD_BLOB_PRO_PASS_SREG);
 	knod_iset32(&zero, 0);
 	knod_vset32(&rank, KNOD_BLOB_PRO_RANK_VREG);
 	knod_vset32(&v0, 0);
-	knod_emit(priv, meta, s_cmp_lg_u32, pass, zero);
-	branch = meta->amdgpu_insns;
-	knod_emit(priv, meta, s_cbranch_scc1, 0);
+
+	/* With keys, which of them each lane may yet write, past the keys:
+	 * none for one done already, the gate's for one at it, and for one
+	 * held in an exec save those from where it comes back in.
+	 */
+	if (knod_prog->order_nkeys) {
+		struct amdgcn_param32 wm;
+
+		knod_vset32(&wm, 5 + KNOD_BLOB_GATE_KEYS);
+		knod_emit(priv, meta, s_mov_b64, KNOD_AMDGPU_TMP_SREG1_LO,
+			  AMDGCN_SREG_EXEC_LO);
+		knod_emit(priv, meta, s_mov_b64, AMDGCN_SREG_EXEC_LO,
+			  AMDGCN_SREG_INTEGER_NEG1);
+		knod_emit(priv, meta, v_mov_b32_e32, wm, zero);
+		knod_emit(priv, meta, s_mov_b64, AMDGCN_SREG_EXEC_LO,
+			  KNOD_AMDGPU_TMP_SREG1_LO);
+		knod_iset32(&arg, knod_prog->gate_writes);
+		knod_emit(priv, meta, v_mov_b32_e32, wm, arg);
+		for (i = 0; i < knod_prog->n_gate_saves; i++) {
+			knod_emit(priv, meta, s_mov_b64, AMDGCN_SREG_EXEC_LO,
+				  knod_prog->gate_saves[i]);
+			knod_iset32(&arg, knod_prog->gate_save_writes[i]);
+			knod_emit(priv, meta, v_mov_b32_e32, wm, arg);
+		}
+		knod_emit(priv, meta, s_mov_b64, AMDGCN_SREG_EXEC_LO,
+			  KNOD_AMDGPU_TMP_SREG1_LO);
+	}
 
 	/* The lanes at the gate, and, with the ones waiting to come back in
 	 * before the last write, the ones about to write.
@@ -6661,8 +6769,15 @@ static void knod_bpf_emit_gate(struct knod_bpf_priv *priv,
 	knod_vset32(&v0, 2);
 	knod_emit(priv, meta, v_mov_b32_e32, v0, rank);
 	knod_vset32(&v0, 3);
-	knod_iset32(&arg, knod_prog->order_keyed);
+	knod_emit(priv, meta, v_mov_b32_e32, v0, pass);
+	knod_vset32(&v0, 4);
+	knod_iset32(&arg, knod_prog->order_nkeys);
 	knod_emit(priv, meta, v_mov_b32_e32, v0, arg);
+	for (i = 0; i < knod_prog->order_nkeys; i++) {
+		knod_vset32(&v0, 5 + i);
+		knod_vset32(&arg, KNOD_BPF_KEY_VREG(i));
+		knod_emit(priv, meta, v_mov_b32_e32, v0, arg);
+	}
 	knod_bpf_emit_call(priv, meta, priv->gate_code, priv->gate_size);
 
 	knod_vset32(&v0, 0);
@@ -6678,13 +6793,39 @@ static void knod_bpf_emit_gate(struct knod_bpf_priv *priv,
 	knod_iset32(&bit, KNOD_BPF_RANK_AT_GATE);
 	knod_emit(priv, meta, v_and_b32_e32, v0, bit, rank);
 	knod_emit(priv, meta, v_cmp_ne_u32, zero, v0);
+	/* Off again, every lane's: the gate is in every pass, and a lane done
+	 * in this one is not at it in the next.
+	 */
+	knod_iset32(&bit, ~KNOD_BPF_RANK_AT_GATE);
+	knod_emit(priv, meta, v_and_b32_e32, rank, bit, rank);
 	knod_emit(priv, meta, s_andn2_b64, AMDGCN_SREG_EXEC_LO,
 		  AMDGCN_SREG_VCC_LO, KNOD_AMDGPU_TMP_SREG1_LO);
+}
 
-	for (i = branch + 1, n = 0; i < meta->amdgpu_insns; i++)
-		n += meta->amdgpu_insn[i].size;
-	emit_s_cbranch_scc1(priv->isa_version, &meta->amdgpu_insn[branch],
-			    n / 4);
+/*
+ * A pass's start for the lanes it runs, at the resume point, or before a gate
+ * at the program's start: the pass the lane is in, nothing it found or was
+ * held for in an earlier one, and none of its keys looked up yet.
+ */
+static void knod_bpf_emit_order_reset(struct knod_bpf_priv *priv,
+				      struct knod_prog *knod_prog,
+				      struct knod_insn_meta *meta)
+{
+	struct amdgcn_param32 rank, imm, pass, key;
+	int i;
+
+	knod_vset32(&rank, KNOD_BLOB_PRO_RANK_VREG);
+	knod_sset32(&pass, KNOD_BLOB_PRO_PASS_SREG);
+	knod_iset32(&imm, ~(KNOD_BLOB_RANK_MASK | KNOD_BLOB_RANK_PARKED |
+			    KNOD_BLOB_RANK_REACHED | KNOD_BLOB_RANK_ACTIVE |
+			    KNOD_BPF_RANK_AT_GATE));
+	knod_emit(priv, meta, v_and_b32_e32, rank, imm, rank);
+	knod_emit(priv, meta, v_or_b32_e32, rank, pass, rank);
+	knod_iset32(&imm, KNOD_BLOB_KEY_NONE);
+	for (i = 0; i < knod_prog->order_nkeys; i++) {
+		knod_vset32(&key, KNOD_BPF_KEY_VREG(i));
+		knod_emit(priv, meta, v_mov_b32_e32, key, imm);
+	}
 }
 
 /*
@@ -6702,8 +6843,8 @@ static void knod_bpf_emit_order_entry(struct knod_bpf_priv *priv,
 
 	knod_sset32(&pass, KNOD_BLOB_PRO_PASS_SREG);
 	knod_iset32(&zero, 0);
-	knod_emit(priv, meta, s_cmp_lg_u32, pass, zero);
 	if (knod_prog->gate_at) {
+		knod_emit(priv, meta, s_cmp_lg_u32, pass, zero);
 		/* The registers kept at the resume point back first. */
 		skip = meta->amdgpu_insns;
 		knod_emit(priv, meta, s_cbranch_scc0, 0);
@@ -6717,16 +6858,14 @@ static void knod_bpf_emit_order_entry(struct knod_bpf_priv *priv,
 				    &meta->amdgpu_insn[skip], n / 4);
 		return;
 	}
-	knod_prog->resume_from = meta;
-	knod_prog->resume_insn = meta->amdgpu_insns;
-	knod_emit(priv, meta, s_cbranch_scc1, 0);
-
-	/* Every lane about to write, so every one but its flow's first parks
-	 * and runs the whole program again in its turn.
+	/* Every lane about to write, so every one its flow's earlier
+	 * packets still wait ahead of parks and runs the whole program again
+	 * in a later pass: the gate is here in every pass.
 	 */
-	knod_prog->resume_at = list_first_entry(&knod_prog->insns,
-						struct knod_insn_meta, l);
+	knod_prog->resume_from = NULL;
+	knod_prog->resume_at = NULL;
 	knod_prog->n_gate_saves = 0;
+	knod_bpf_emit_order_reset(priv, knod_prog, meta);
 	knod_bpf_emit_gate(priv, knod_prog, meta);
 }
 
@@ -7187,8 +7326,10 @@ static int knod_bpf_jit(struct knod_dev *knodev,
 				  AMDGCN_SREG_EXEC_LO,
 				  knod_prog->done_mask_sreg);
 				}
-		if (meta == knod_prog->resume_at && knod_prog->gate_at)
+		if (meta == knod_prog->resume_at && knod_prog->gate_at) {
 			knod_bpf_emit_snap(priv, knod_prog, meta, true);
+			knod_bpf_emit_order_reset(priv, knod_prog, meta);
+		}
 		if (meta == knod_prog->gate_at)
 			knod_bpf_emit_gate(priv, knod_prog, meta);
 
@@ -9303,8 +9444,9 @@ static int bpf_insn_show(struct seq_file *m, void *v)
 			   kp->gate_reach->bpf_insn_idx,
 			   kp->resume_at->bpf_insn_idx, kp->n_gate_saves,
 			   kp->gate_snap, kp->gate_snap_stack);
-	if (kp->ordered && kp->gate_at && kp->order_keyed)
-		seq_printf(m, "# ordered by the key bpf#%d looks up\n",
+	if (kp->ordered && kp->gate_at && kp->order_nkeys)
+		seq_printf(m, "# ordered by the keys of %u lookup%s from bpf#%d\n",
+			   kp->order_nkeys, kp->order_nkeys == 1 ? "" : "s",
 			   kp->gate_reach->bpf_insn_idx);
 	else if (kp->ordered && kp->gate_at)
 		seq_printf(m, "# ordered by flow: %s at bpf#%d\n",

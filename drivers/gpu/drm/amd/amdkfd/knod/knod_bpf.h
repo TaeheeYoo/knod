@@ -261,8 +261,8 @@ struct knod_insn_meta {
 	 * between them instead of one each.
 	 */
 	bool percpu_rmw_uniform;
-	/* The lookup a keyed order is by: its key, hashed, is the lane's. */
-	bool order_key;
+	/* A lookup whose key, hashed, the gate is given: its place, from 1. */
+	u8 order_key;
 	/* A store that keeps a map value at its least or most: the atomic it
 	 * goes out as (knod_bpf_plan_minmax()).
 	 */
@@ -411,10 +411,15 @@ struct knod_prog {
 	 * to keep.
 	 */
 	int order_why_g, order_why_p, order_why_r;
-	/* Packets wait for those with the key @gate_reach looked up, not for
-	 * their flow's; when not, why.
+	/* How many keys a packet's lookups before the gate give it, which
+	 * it waits on rather than its flow; when none, why.
 	 */
-	bool order_keyed;
+	u8 order_nkeys;
+	/* Which of those keys, a bit each, a lane at the gate may yet write,
+	 * and one held in each of @gate_saves.
+	 */
+	u8 gate_writes;
+	u8 gate_save_writes[KNOD_GATE_SAVES];
 	const char *order_flow_why;
 	int order_flow_why_at;
 	u16 order_why_regs;

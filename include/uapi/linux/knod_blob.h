@@ -79,23 +79,25 @@ enum knod_blob_kind {
 	KNOD_BLOB_SMOD64,
 	/* KNOD_BLOB_GDA_ENGINE for a program whose packets have to see each
 	 * other's map writes.  Every lane runs the program once; a lane the
-	 * program parks (KNOD_BLOB_RANK_PARKED) is run again, from where the
-	 * program resumes it, once the packets before it of its flow - the
-	 * NIC's RSS hash, or the key the program looks up where the gate is
-	 * keyed - have run, one rank of the flow at a time.  It
-	 * wants KNOD_PERSIST_GDA_ORDER_LDS_BYTES.  In the BPF container, as
-	 * only a program can want it.
+	 * program parks (KNOD_BLOB_RANK_PARKED) is run again in the next pass,
+	 * from where the program resumes it, and so on while any is parked.
+	 * The pass is in KNOD_BLOB_PRO_PASS_SREG.  It wants
+	 * KNOD_PERSIST_GDA_ORDER_LDS_BYTES.  In the BPF container, as only a
+	 * program can want it.
 	 */
 	KNOD_BLOB_GDA_ENGINE_ORDERED,
 	/* Called by such a program where it decides which lanes go on: every
-	 * lane of the wave, v0 the LDS offset the waves meet at, v1 the wave,
-	 * v2 the lane's rank flags, v3 nonzero where the flow is the key the
-	 * program looked up, in the flags from KNOD_BLOB_RANK_KEY_SHIFT up,
-	 * and only a lane KNOD_BLOB_RANK_REACHED takes part.  Returns, per
-	 * lane, nonzero to park it: one that took part (KNOD_BLOB_RANK_REACHED
-	 * or _ACTIVE) and is not the first of its flow to, where some lane of
-	 * the flow is KNOD_BLOB_RANK_ACTIVE.  Every wave calls it once, in the
-	 * first pass.
+	 * lane of the wave, in every pass, v0 the LDS offset the waves meet
+	 * at, v1 the wave, v2 the lane's rank flags, whose rank is the last
+	 * pass it ran, v3 the pass, v4 how many keys from v5 on, up to
+	 * KNOD_BLOB_GATE_KEYS, each lane's those it looked up - or
+	 * KNOD_BLOB_KEY_NONE - and v13 the ones it may yet write, a bit each;
+	 * only a lane KNOD_BLOB_RANK_REACHED takes part.  With none the NIC's
+	 * RSS hash is the one key, written by a lane KNOD_BLOB_RANK_ACTIVE,
+	 * which takes part too.  Returns, per lane, nonzero to park it: one
+	 * that took part this pass where an earlier one still waiting may
+	 * write a key of it, or, on a key it may write itself, any earlier
+	 * one still waiting has it.  Every wave calls it once a pass.
 	 */
 	KNOD_BLOB_GDA_GATE,
 	/* IPsec's claim on the packets a program passes, which the engine
@@ -342,10 +344,10 @@ struct knod_blob_map_desc {
  */
 #define KNOD_BLOB_PRO_GDA_VREG		100
 #define KNOD_BLOB_PRO_GDA_VREGS		4
-/* The ordered engine's: KNOD_BLOB_RANK_NONE for a lane without a packet; for
- * a parked one, once the first pass is over, its rank among its flow's
- * packets in the round; with the flags the program and the engine pass
- * between them above it.  And the pass, zero the first.
+/* The ordered engine's: KNOD_BLOB_RANK_NONE for a lane without a packet,
+ * else the last pass that ran it, which the program sets as it is resumed;
+ * with the flags the program and the engine pass between them above it.
+ * And the pass, zero the first.
  */
 #define KNOD_BLOB_PRO_RANK_VREG		(KNOD_BLOB_PRO_GDA_VREG + 3)
 #define KNOD_BLOB_PRO_PASS_SREG		104
@@ -354,8 +356,9 @@ struct knod_blob_map_desc {
 #define KNOD_BLOB_RANK_PARKED		0x10000	/* run again */
 #define KNOD_BLOB_RANK_REACHED		0x20000	/* read what the order is for */
 #define KNOD_BLOB_RANK_ACTIVE		0x40000	/* about to write it */
-/* The key a keyed gate orders by, hashed, from here up. */
-#define KNOD_BLOB_RANK_KEY_SHIFT	20
+/* What the gate takes: keys, hashed, and the one for a key not looked up. */
+#define KNOD_BLOB_GATE_KEYS		8
+#define KNOD_BLOB_KEY_NONE		0xffffffff
 
 #ifndef __ASSEMBLY__
 
