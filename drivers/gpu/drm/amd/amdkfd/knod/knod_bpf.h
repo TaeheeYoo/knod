@@ -253,6 +253,8 @@ struct knod_insn_meta {
 	 * between them instead of one each.
 	 */
 	bool percpu_rmw_uniform;
+	/* The lookup a keyed order is by: its key, hashed, is the lane's. */
+	bool order_key;
 
 	/* The blob routine this meta calls, and where in its code the call's
 	 * offset goes.  The program carries one copy of each routine, after
@@ -397,6 +399,12 @@ struct knod_prog {
 	 * to keep.
 	 */
 	int order_why_g, order_why_p, order_why_r;
+	/* Packets wait for those with the key @gate_reach looked up, not for
+	 * their flow's; when not, why.
+	 */
+	bool order_keyed;
+	const char *order_flow_why;
+	int order_flow_why_at;
 	u16 order_why_regs;
 	u64 order_why_stack;
 

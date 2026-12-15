@@ -17,7 +17,7 @@
 #define _UAPI_LINUX_KNOD_BLOB_H
 
 #define KNOD_BLOB_MAGIC		0x4b4e4442	/* 'KNDB' */
-#define KNOD_BLOB_ABI_VERSION	47
+#define KNOD_BLOB_ABI_VERSION	48
 
 /*
  * How an entry is used: the kernel puts the engine at the shader's entry with
@@ -81,17 +81,21 @@ enum knod_blob_kind {
 	 * other's map writes.  Every lane runs the program once; a lane the
 	 * program parks (KNOD_BLOB_RANK_PARKED) is run again, from where the
 	 * program resumes it, once the packets before it of its flow - the
-	 * NIC's RSS hash - have run, one rank of the flow at a time.  It
+	 * NIC's RSS hash, or the key the program looks up where the gate is
+	 * keyed - have run, one rank of the flow at a time.  It
 	 * wants KNOD_PERSIST_GDA_ORDER_LDS_BYTES.  In the BPF container, as
 	 * only a program can want it.
 	 */
 	KNOD_BLOB_GDA_ENGINE_ORDERED,
 	/* Called by such a program where it decides which lanes go on: every
 	 * lane of the wave, v0 the LDS offset the waves meet at, v1 the wave,
-	 * v2 the lane's rank flags.  Returns, per lane, nonzero to park it:
-	 * one that took part (KNOD_BLOB_RANK_REACHED or _ACTIVE) and is not
-	 * the first of its flow to, where some lane of the flow is
-	 * KNOD_BLOB_RANK_ACTIVE.  Every wave calls it once, in the first pass.
+	 * v2 the lane's rank flags, v3 nonzero where the flow is the key the
+	 * program looked up, in the flags from KNOD_BLOB_RANK_KEY_SHIFT up,
+	 * and only a lane KNOD_BLOB_RANK_REACHED takes part.  Returns, per
+	 * lane, nonzero to park it: one that took part (KNOD_BLOB_RANK_REACHED
+	 * or _ACTIVE) and is not the first of its flow to, where some lane of
+	 * the flow is KNOD_BLOB_RANK_ACTIVE.  Every wave calls it once, in the
+	 * first pass.
 	 */
 	KNOD_BLOB_GDA_GATE,
 	/* IPsec's claim on the packets a program passes, which the engine
@@ -350,6 +354,8 @@ struct knod_blob_map_desc {
 #define KNOD_BLOB_RANK_PARKED		0x10000	/* run again */
 #define KNOD_BLOB_RANK_REACHED		0x20000	/* read what the order is for */
 #define KNOD_BLOB_RANK_ACTIVE		0x40000	/* about to write it */
+/* The key a keyed gate orders by, hashed, from here up. */
+#define KNOD_BLOB_RANK_KEY_SHIFT	20
 
 #ifndef __ASSEMBLY__
 
