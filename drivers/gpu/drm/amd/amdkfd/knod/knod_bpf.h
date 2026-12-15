@@ -216,6 +216,14 @@ enum knod_branch_type {
 	KNOD_BR_FORWARD_GOTO,	/* forward jump crossing other branch scopes */
 };
 
+enum knod_minmax {
+	KNOD_MINMAX_NONE,
+	KNOD_MINMAX_UMIN,
+	KNOD_MINMAX_UMAX,
+	KNOD_MINMAX_SMIN,
+	KNOD_MINMAX_SMAX,
+};
+
 #define KNOD_META_INSNS		1024
 /* An ordered program's gate, and the insn's own. */
 #define KNOD_META_CALLEES	2
@@ -253,6 +261,12 @@ struct knod_insn_meta {
 	 * between them instead of one each.
 	 */
 	bool percpu_rmw_uniform;
+	/* A lookup whose key, hashed, the gate is given: its place, from 1. */
+	u8 order_key;
+	/* A store that keeps a map value at its least or most: the atomic it
+	 * goes out as (knod_bpf_plan_minmax()).
+	 */
+	u8 minmax;
 
 	/* The blob routine this meta calls, and where in its code the call's
 	 * offset goes.  The program carries one copy of each routine, after
@@ -397,6 +411,23 @@ struct knod_prog {
 	 * to keep.
 	 */
 	int order_why_g, order_why_p, order_why_r;
+	/* How many keys a packet's lookups before the gate give it, which
+	 * it waits on rather than its flow; when none, why.
+	 */
+	u8 order_nkeys;
+	/* The first @order_nsites are hashed where they are looked up; the
+	 * rest the gate hashes from the stack, a place and size each.
+	 */
+	u8 order_nsites;
+	s16 order_slot_off[KNOD_BLOB_GATE_KEYS];
+	u8 order_slot_size[KNOD_BLOB_GATE_KEYS];
+	/* Which of those keys, a bit each, a lane at the gate may yet write,
+	 * and one held in each of @gate_saves.
+	 */
+	u8 gate_writes;
+	u8 gate_save_writes[KNOD_GATE_SAVES];
+	const char *order_flow_why;
+	int order_flow_why_at;
 	u16 order_why_regs;
 	u64 order_why_stack;
 

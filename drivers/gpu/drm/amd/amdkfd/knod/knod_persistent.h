@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gda.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500022
+#define KNOD_PERSIST_VERSION 0x4b500024
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -23,10 +23,11 @@
  * waves take packets at most.
  */
 #define KNOD_PERSIST_GDA_LDS_BYTES 128
-/* ...and what KNOD_BLOB_GDA_ENGINE_ORDERED's need: a 16-bit flow key and
- * two bits for each of a round's packets besides.
+/* ...and what KNOD_BLOB_GDA_ENGINE_ORDERED's need: a 16-bit flow key for
+ * each of a round's packets, and the gate's tables of the earliest packet
+ * on each key, two passes' worth.
  */
-#define KNOD_PERSIST_GDA_ORDER_LDS_BYTES 736
+#define KNOD_PERSIST_GDA_ORDER_LDS_BYTES 4864
 /* ...and what the crypto pool's workgroups need: the AES T-tables, past the
  * waves' meeting place, in KNOD_PERSIST_GDA_IPSEC_TTAB_COPIES copies a word
  * apart, a lane reading its own so that lanes meet in an LDS bank less; then
