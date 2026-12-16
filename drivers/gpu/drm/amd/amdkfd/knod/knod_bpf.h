@@ -427,6 +427,11 @@ struct knod_prog {
 	 */
 	u8 gate_writes;
 	u8 gate_save_writes[KNOD_GATE_SAVES];
+	/* Of @gate_saves, a bit each, those whose branch is before G: their
+	 * lanes have read nothing ordered, so a parked one resumes where its
+	 * branch comes back in, not at @resume_at.
+	 */
+	u16 gate_early;
 	const char *order_whole_why;
 	int order_whole_why_at;
 	u16 order_why_regs;
