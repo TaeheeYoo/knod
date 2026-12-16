@@ -380,11 +380,11 @@ struct knod_prog {
 	bool stack_scratch;
 	bool uses_map_delete;
 	bool uses_ktime;
-	/* Its packets can see each other's map writes, so a flow's have to run
-	 * in order: knod_bpf_needs_order().
+	/* Its packets can see each other's map writes, so they have to run
+	 * as a queue's would one at a time: knod_bpf_needs_order().
 	 */
 	bool ordered;
-	/* Where an ordered program parks the lanes that wait for their flow
+	/* Where an ordered program parks the lanes that wait for earlier ones
 	 * (knod_bpf_plan_order()): @gate_at, or before the program's first
 	 * instruction when NULL; @gate_reach the first access to what the
 	 * order is for; and @resume_at, where a parked lane is run again from.
@@ -411,8 +411,9 @@ struct knod_prog {
 	 * to keep.
 	 */
 	int order_why_g, order_why_p, order_why_r;
-	/* How many keys a packet's lookups before the gate give it, which
-	 * it waits on rather than its flow; when none, why.
+	/* How many keys a packet gives the gate, which it waits on; with
+	 * none it waits on every packet before it that may write, and
+	 * @order_whole_why says why.
 	 */
 	u8 order_nkeys;
 	/* The first @order_nsites are hashed where they are looked up; the
@@ -426,8 +427,13 @@ struct knod_prog {
 	 */
 	u8 gate_writes;
 	u8 gate_save_writes[KNOD_GATE_SAVES];
-	const char *order_flow_why;
-	int order_flow_why_at;
+	/* Of @gate_saves, a bit each, those whose branch is before G: their
+	 * lanes have read nothing ordered, so a parked one resumes where its
+	 * branch comes back in, not at @resume_at.
+	 */
+	u16 gate_early;
+	const char *order_whole_why;
+	int order_whole_why_at;
 	u16 order_why_regs;
 	u64 order_why_stack;
 
