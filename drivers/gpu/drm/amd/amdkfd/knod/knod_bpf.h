@@ -416,12 +416,17 @@ struct knod_prog {
 	 * @order_whole_why says why.
 	 */
 	u8 order_nkeys;
-	/* The first @order_nsites are hashed where they are looked up; the
-	 * rest the gate hashes from the stack, a place and size each.
+	/* The first @order_nsites are hashed where they are looked up.  The
+	 * gate fills keys in from the stack, a place and size each and the
+	 * key it goes to: every lane's, or, a bit each in
+	 * @order_fill_if_none, only a lane that did not look that key up.
 	 */
 	u8 order_nsites;
-	s16 order_slot_off[KNOD_BLOB_GATE_KEYS];
-	u8 order_slot_size[KNOD_BLOB_GATE_KEYS];
+	u8 order_nfills;
+	u8 order_fill_if_none;
+	s16 order_fill_off[KNOD_BLOB_GATE_KEYS];
+	u8 order_fill_size[KNOD_BLOB_GATE_KEYS];
+	u8 order_fill_key[KNOD_BLOB_GATE_KEYS];
 	/* Which of those keys, a bit each, a lane at the gate may yet write,
 	 * and one held in each of @gate_saves.
 	 */
