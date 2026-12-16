@@ -23,9 +23,8 @@
  * waves take packets at most.
  */
 #define KNOD_PERSIST_GDA_LDS_BYTES 128
-/* ...and what KNOD_BLOB_GDA_ENGINE_ORDERED's need: a 16-bit flow key for
- * each of a round's packets, and the gate's tables of the earliest packet
- * on each key, two passes' worth.
+/* ...and what KNOD_BLOB_GDA_ENGINE_ORDERED's need: the gate's tables of the
+ * earliest packet on each key, two passes' worth.
  */
 #define KNOD_PERSIST_GDA_ORDER_LDS_BYTES 4864
 /* ...and what the crypto pool's workgroups need: the AES T-tables, past the

@@ -92,9 +92,9 @@ enum knod_blob_kind {
 	 * pass it ran, v3 the pass, v4 how many keys from v5 on, up to
 	 * KNOD_BLOB_GATE_KEYS, each lane's those it looked up - or
 	 * KNOD_BLOB_KEY_NONE - and v13 the ones it may yet write, a bit each;
-	 * only a lane KNOD_BLOB_RANK_REACHED takes part.  With none the NIC's
-	 * RSS hash is the one key, written by a lane KNOD_BLOB_RANK_ACTIVE,
-	 * which takes part too.  Returns, per lane, nonzero to park it: one
+	 * only a lane KNOD_BLOB_RANK_REACHED takes part.  With none every lane
+	 * has the one key, written by a lane KNOD_BLOB_RANK_ACTIVE, which
+	 * takes part too.  Returns, per lane, nonzero to park it: one
 	 * that took part this pass where an earlier one still waiting may
 	 * write a key of it, or, on a key it may write itself, any earlier
 	 * one still waiting has it.  Every wave calls it once a pass.
