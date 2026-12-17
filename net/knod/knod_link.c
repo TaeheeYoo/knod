@@ -103,6 +103,9 @@ static int knod_link_bpf(struct net_device *dev, struct netdev_bpf *xdp)
 
 	switch (xdp->command) {
 	case XDP_SETUP_PROG_HW:
+		if (!kl->knodev && !xdp->prog)
+			return 0;
+		fallthrough;
 	case BPF_OFFLOAD_MAP_ALLOC:
 	case BPF_OFFLOAD_MAP_FREE:
 		return kl->knodev ? knod_dev_xdp_install(kl->knodev, xdp) :
