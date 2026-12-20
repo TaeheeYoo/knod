@@ -2864,82 +2864,45 @@ static const struct {
 	[BPF_JSLE >> 4]	= { emit_v_cmp_le_i32, emit_v_cmp_le_i64 },
 };
 
+/* JSET: jump if dst & src is not zero.  The and goes to a temporary, not to
+ * dst, which the jump must leave as it was; a 64-bit one folds the high half
+ * into the low before the compare.
+ */
 static int knod_bpf_jit_jset(struct knod_bpf_priv *priv,
 			     struct knod_prog *knod_prog,
 			     struct knod_insn_meta *meta, u8 code)
 {
-	struct amdgcn_param32 param[3];
+	struct amdgcn_param32 lo, hi, src, zero, dst;
+	bool is64 = BPF_CLASS(code) == BPF_JMP;
 	int s = meta->insn.src_reg;
 	int d = meta->insn.dst_reg;
 	int imm = meta->insn.imm;
 	short off = meta->insn.off;
 
-	switch (code) {
-	case BPF_JMP32 | BPF_JSET | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(d));
-		knod_vset32(&param[2], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_and_b32_e32, param[0],
-			  param[1], param[2]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_eq_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSET | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(d));
-		knod_vset32(&param[2], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_and_b32_e32, param[0],
-			  param[1], param[2]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d) + 1);
-		knod_vset32(&param[1], KNOD_BPF_VREG(d) + 1);
-		knod_vset32(&param[2], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_emit(priv, meta, v_and_b32_e32, param[0],
-			  param[1], param[2]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_eq_u64, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSET | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(d));
-		knod_vset32(&param[2], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_and_b32_e32, param[0],
-			  param[1], param[2]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSET | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(d));
-		knod_vset32(&param[2], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_and_b32_e32, param[0],
-			  param[1], param[2]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d) + 1);
-		knod_vset32(&param[1], KNOD_BPF_VREG(d) + 1);
-		knod_vset32(&param[2], KNOD_BPF_VREG(s) + 1);
-		knod_emit(priv, meta, v_and_b32_e32, param[0],
-			  param[1], param[2]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	default:
-		return -EOPNOTSUPP;
+	knod_vset32(&lo, KNOD_AMDGPU_TMP_VREG0_LO);
+	knod_vset32(&hi, KNOD_AMDGPU_TMP_VREG0_HI);
+	knod_iset32(&zero, 0);
+
+	if (BPF_SRC(code) == BPF_K)
+		knod_iset32(&src, imm);
+	else
+		knod_vset32(&src, KNOD_BPF_VREG(s));
+	knod_vset32(&dst, KNOD_BPF_VREG(d));
+	knod_emit(priv, meta, v_and_b32_e32, lo, src, dst);
+
+	/* The immediate widens signed: its high half is all ones or none. */
+	if (is64 && (BPF_SRC(code) == BPF_X || imm < 0)) {
+		if (BPF_SRC(code) == BPF_K)
+			knod_iset32(&src, -1);
+		else
+			knod_vset32(&src, KNOD_BPF_VREG(s) + 1);
+		knod_vset32(&dst, KNOD_BPF_VREG(d) + 1);
+		knod_emit(priv, meta, v_and_b32_e32, hi, src, dst);
+		knod_emit(priv, meta, v_or_b32_e32, lo, hi, lo);
 	}
+
+	knod_emit(priv, meta, v_cmp_ne_u32, zero, lo);
+	knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
 	return 0;
 }
 
