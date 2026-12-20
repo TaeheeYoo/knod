@@ -1837,14 +1837,14 @@ union amdgcn_gfx10_insn {
 /* Cast macro - convert u32 *buf position to GFX10 insn union pointer. */
 #define I10(buf, n)	((union amdgcn_gfx10_insn *)&(buf)[(n)])
 
-inline u32 gfx10_get_param_base(struct amdgcn_param32 param)
+static inline u32 gfx10_get_param_base(struct amdgcn_param32 param)
 {
 	return gfx10_param_base[param.type];
 }
 
-inline u32 emit_gfx10_s_load_dwordx2(union amdgcn_gfx10_insn *insn,
-				     struct amdgcn_param32 dst,
-				     struct amdgcn_param32 src, int offset)
+static inline u32 emit_gfx10_s_load_dwordx2(union amdgcn_gfx10_insn *insn,
+					    struct amdgcn_param32 dst,
+					    struct amdgcn_param32 src, int offset)
 {
 	/* s_load_dwordx2 <dst/sdata>, <src/sbase>, <offset>
 	 * sdata: register, load to.
@@ -1871,11 +1871,11 @@ inline u32 emit_gfx10_s_load_dwordx2(union amdgcn_gfx10_insn *insn,
 	return 8;
 }
 
-inline u32 emit_gfx10_v_bfe_u32(union amdgcn_gfx10_insn *insn,
-				struct amdgcn_param32 dst,
-				struct amdgcn_param32 src0,
-				struct amdgcn_param32 src1,
-				struct amdgcn_param32 src2)
+static inline u32 emit_gfx10_v_bfe_u32(union amdgcn_gfx10_insn *insn,
+				       struct amdgcn_param32 dst,
+				       struct amdgcn_param32 src0,
+				       struct amdgcn_param32 src1,
+				       struct amdgcn_param32 src2)
 {
 	WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR);
 	WARN_ON(src1.type == AMDGCN_PARAM_TYPE_LITERAL_CONST ||
@@ -1900,11 +1900,11 @@ inline u32 emit_gfx10_v_bfe_u32(union amdgcn_gfx10_insn *insn,
 	return 8;
 }
 
-inline u32 emit_gfx10_v_bfi_b32(union amdgcn_gfx10_insn *insn,
-				struct amdgcn_param32 dst,
-				struct amdgcn_param32 src0,
-				struct amdgcn_param32 src1,
-				struct amdgcn_param32 src2)
+static inline u32 emit_gfx10_v_bfi_b32(union amdgcn_gfx10_insn *insn,
+				       struct amdgcn_param32 dst,
+				       struct amdgcn_param32 src0,
+				       struct amdgcn_param32 src1,
+				       struct amdgcn_param32 src2)
 {
 	WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR);
 	WARN_ON(src0.type == AMDGCN_PARAM_TYPE_LITERAL_CONST ||
@@ -1930,11 +1930,11 @@ inline u32 emit_gfx10_v_bfi_b32(union amdgcn_gfx10_insn *insn,
 	return 8;
 }
 
-inline u32 emit_gfx10_v_lshl_or_b32(union amdgcn_gfx10_insn *insn,
-				    struct amdgcn_param32 dst,
-				    struct amdgcn_param32 src0,
-				    struct amdgcn_param32 src1,
-				    struct amdgcn_param32 src2)
+static inline u32 emit_gfx10_v_lshl_or_b32(union amdgcn_gfx10_insn *insn,
+					   struct amdgcn_param32 dst,
+					   struct amdgcn_param32 src0,
+					   struct amdgcn_param32 src1,
+					   struct amdgcn_param32 src2)
 {
 	/* v_lshl_or_b32 <dst>, <src0>, <src1>, <src2>
 	 *
@@ -1966,8 +1966,8 @@ inline u32 emit_gfx10_v_lshl_or_b32(union amdgcn_gfx10_insn *insn,
 	return 8;
 }
 
-inline u32 emit_gfx10_s_mov_b32(union amdgcn_gfx10_insn *insn,
-				struct amdgcn_param32 dst, struct amdgcn_param32 src)
+static inline u32 emit_gfx10_s_mov_b32(union amdgcn_gfx10_insn *insn,
+				       struct amdgcn_param32 dst, struct amdgcn_param32 src)
 {
 	if (src.type == AMDGCN_PARAM_TYPE_LITERAL_CONST) {
 		insn->sop1.ssrc0 = gfx10_get_param_base(src);
@@ -1984,9 +1984,9 @@ inline u32 emit_gfx10_s_mov_b32(union amdgcn_gfx10_insn *insn,
 	return 4;
 }
 
-inline u32 emit_gfx10_v_mov_b32_e32(union amdgcn_gfx10_insn *insn,
-				    struct amdgcn_param32 dst,
-				    struct amdgcn_param32 src)
+static inline u32 emit_gfx10_v_mov_b32_e32(union amdgcn_gfx10_insn *insn,
+					   struct amdgcn_param32 dst,
+					   struct amdgcn_param32 src)
 {
 	if (dst.type != AMDGCN_PARAM_TYPE_VGPR)
 		WARN_ON_ONCE(1);
@@ -2005,10 +2005,10 @@ inline u32 emit_gfx10_v_mov_b32_e32(union amdgcn_gfx10_insn *insn,
 }
 
 #define DEFINE_GFX10_VOP3B(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src0,		\
-				struct amdgcn_param32 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src0,		\
+				       struct amdgcn_param32 src1)		\
 {									\
 	insn->vop3b.vdst = dst.v;					\
 	insn->vop3b.sdst = GFX10_VOP3B_SRC_VCC_LO;			\
@@ -2031,10 +2031,10 @@ inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
 DEFINE_GFX10_VOP3B(v_add_co_u32, GFX10_V_ADD_CO_U32)
 
 #define DEFINE_GFX10_VOP2(name, opcode)					\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src0,		\
-				struct amdgcn_param32 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src0,		\
+				       struct amdgcn_param32 src1)		\
 {									\
 	insn->vop2.vsrc1 = src1.v;					\
 	insn->vop2.vdst = dst.v;					\
@@ -2057,10 +2057,10 @@ DEFINE_GFX10_VOP2(v_sub_co_ci_u32_e32, GFX10_V_SUB_CO_CI_U32)
 DEFINE_GFX10_VOP3B(v_sub_co_u32, GFX10_V_SUB_CO_U32)
 
 #define DEFINE_GFX10_VOP3_MUL(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src0,		\
-				struct amdgcn_param32 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src0,		\
+				       struct amdgcn_param32 src1)		\
 {									\
 	insn->vop3a.vdst = dst.v;					\
 	insn->vop3a.abs = 0;						\
@@ -2085,10 +2085,10 @@ DEFINE_GFX10_VOP3_MUL(v_mul_lo_u32, GFX10_V_MUL_LO_U32)
 
 /* v_mbcnt_lo_u32_b32 vdst, src0, vsrc1 */
 #define DEFINE_GFX10_MBCNT(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src0,		\
-				struct amdgcn_param32 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src0,		\
+				       struct amdgcn_param32 src1)		\
 {									\
 	insn->vop3a.vdst = dst.v;					\
 	insn->vop3a.abs = 0;						\
@@ -2111,10 +2111,10 @@ DEFINE_GFX10_MBCNT(v_mbcnt_hi_u32_b32, GFX10_V_MBCNT_HI_U32_B32)
 DEFINE_GFX10_VOP3_MUL(v_mul_hi_u32, GFX10_V_MUL_HI_U32)
 
 #define DEFINE_GFX10_SHIFT64(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param64 dst,		\
-				struct amdgcn_param64 src0,		\
-				struct amdgcn_param64 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param64 dst,		\
+				       struct amdgcn_param64 src0,		\
+				       struct amdgcn_param64 src1)		\
 {									\
 	insn->vop3a.vdst = dst.lo.v;					\
 	insn->vop3a.abs = 0;						\
@@ -2139,10 +2139,10 @@ DEFINE_GFX10_SHIFT64(v_lshlrev_b64, GFX10_V_LSHLREV_B64)
 DEFINE_GFX10_SHIFT64(v_lshrrev_b64, GFX10_V_LSHRREV_B64)
 
 #define DEFINE_GFX10_SHIFT32(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src0,		\
-				struct amdgcn_param32 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src0,		\
+				       struct amdgcn_param32 src1)		\
 {									\
 	WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR);			\
 	insn->vop2.vsrc1 = src1.v;					\
@@ -2166,9 +2166,9 @@ DEFINE_GFX10_SHIFT64(v_ashrrev_i64, GFX10_V_ASHRREV_I64)
 DEFINE_GFX10_SHIFT32(v_ashrrev_i32, GFX10_V_ASHRREV_I32)
 
 #define DEFINE_GFX10_VOPC(name, opcode)					\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src)		\
 {									\
 	insn->vopc.src0 = gfx10_get_param_base(dst) + dst.v;		\
 	insn->vopc.vsrc1 = src.v;					\
@@ -2181,9 +2181,9 @@ DEFINE_GFX10_VOPC(v_cmp_eq_u64, GFX10_V_CMP_EQ_U64)
 DEFINE_GFX10_VOPC(v_cmp_eq_u32, GFX10_V_CMP_EQ_U32)
 
 #define DEFINE_GFX10_VOPC64(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param64 dst,		\
-				struct amdgcn_param64 src)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param64 dst,		\
+				       struct amdgcn_param64 src)		\
 {									\
 	insn->vopc.src0 = gfx10_get_param_base(dst.lo) + dst.lo.v;	\
 	insn->vopc.vsrc1 = src.lo.v;					\
@@ -2210,9 +2210,9 @@ DEFINE_GFX10_VOPC64(v_cmp_le_u64, GFX10_V_CMP_LE_U64)
 DEFINE_GFX10_VOPC64(v_cmp_le_i64, GFX10_V_CMP_LE_I64)
 
 #define DEFINE_GFX10_GLOBAL_LOAD(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src, short off)	\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src, short off)	\
 {									\
 	insn->flat.offset = off;					\
 	insn->flat.dlc = 0;						\
@@ -2237,9 +2237,9 @@ DEFINE_GFX10_GLOBAL_LOAD(global_load_dword, GFX10_GLOBAL_LOAD_DWORD)
 DEFINE_GFX10_GLOBAL_LOAD(global_load_dwordx2, GFX10_GLOBAL_LOAD_DWORDX2)
 
 #define DEFINE_GFX10_GLOBAL_STORE(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-				struct amdgcn_param32 dst,		\
-				struct amdgcn_param32 src, int off)	\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				       struct amdgcn_param32 dst,		\
+				       struct amdgcn_param32 src, int off)	\
 {									\
 	insn->flat.offset = off;					\
 	insn->flat.dlc = 0;						\
@@ -2267,11 +2267,11 @@ DEFINE_GFX10_GLOBAL_STORE(global_store_dword, GFX10_GLOBAL_STORE_DWORD)
  */
 /* GFX10 global atomic: opcode only differs, all else identical */
 #define DEFINE_GFX10_GLOBAL_ATOMIC(name, opcode)			 \
-inline u32 emit_gfx10_global_atomic_##name(union amdgcn_gfx10_insn *insn,\
-					    struct amdgcn_param32 vdst,	 \
-					    struct amdgcn_param32 addr,	 \
-					    struct amdgcn_param32 data,	 \
-					    int off, int glc)		 \
+static inline u32 emit_gfx10_global_atomic_##name(union amdgcn_gfx10_insn *insn,\
+						   struct amdgcn_param32 vdst,	 \
+						   struct amdgcn_param32 addr,	 \
+						   struct amdgcn_param32 data,	 \
+						   int off, int glc)		 \
 {									 \
 	insn->flat.offset = off;					 \
 	insn->flat.dlc = 0;						 \
@@ -2313,7 +2313,7 @@ DEFINE_GFX10_GLOBAL_ATOMIC(umax_x2, GFX10_GLOBAL_ATOMIC_UMAX_X2)
 DEFINE_GFX10_GLOBAL_STORE(global_store_dwordx2, GFX10_GLOBAL_STORE_DWORDX2)
 
 #define DEFINE_GFX10_SOPP_BR(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn, short off)	\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn, short off)	\
 {									\
 	insn->sopp.simm16 = off;					\
 	insn->sopp.op = opcode;						\
@@ -2323,7 +2323,7 @@ inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn, short off)	\
 
 DEFINE_GFX10_SOPP_BR(s_branch, GFX10_S_BRANCH)
 
-inline u32 emit_gfx10_s_waitcnt_lgkmcnt(union amdgcn_gfx10_insn *insn)
+static inline u32 emit_gfx10_s_waitcnt_lgkmcnt(union amdgcn_gfx10_insn *insn)
 {
 	struct amdgcn_gfx10_sopp_vmcnt vmcnt;
 	u16 simm16;
@@ -2343,7 +2343,7 @@ inline u32 emit_gfx10_s_waitcnt_lgkmcnt(union amdgcn_gfx10_insn *insn)
 	return 4;
 }
 
-inline u32 emit_gfx10_s_waitcnt_vmcnt(union amdgcn_gfx10_insn *insn)
+static inline u32 emit_gfx10_s_waitcnt_vmcnt(union amdgcn_gfx10_insn *insn)
 {
 	struct amdgcn_gfx10_sopp_vmcnt vmcnt;
 	u16 simm16;
@@ -2363,7 +2363,7 @@ inline u32 emit_gfx10_s_waitcnt_vmcnt(union amdgcn_gfx10_insn *insn)
 	return 4;
 }
 
-inline u32 emit_gfx10_s_waitcnt_vmcnt_lgkmcnt(union amdgcn_gfx10_insn *insn)
+static inline u32 emit_gfx10_s_waitcnt_vmcnt_lgkmcnt(union amdgcn_gfx10_insn *insn)
 {
 	struct amdgcn_gfx10_sopp_vmcnt vmcnt;
 	u16 simm16;
@@ -2383,7 +2383,7 @@ inline u32 emit_gfx10_s_waitcnt_vmcnt_lgkmcnt(union amdgcn_gfx10_insn *insn)
 	return 4;
 }
 
-inline u32 emit_gfx10_s_code_end(union amdgcn_gfx10_insn *insn)
+static inline u32 emit_gfx10_s_code_end(union amdgcn_gfx10_insn *insn)
 {
 	insn->sopp.simm16 = 0;
 	insn->sopp.op = GFX10_S_CODE_END;
@@ -2401,8 +2401,8 @@ inline u32 emit_gfx10_s_code_end(union amdgcn_gfx10_insn *insn)
  * sdst = EXEC; EXEC &= ssrc; SCC = (EXEC != 0)
  */
 #define DEFINE_GFX10_SOP1_B64(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn, u8 sdst,	\
-				u8 ssrc)				\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn, u8 sdst,	\
+				       u8 ssrc)				\
 {									\
 	insn->sop1.ssrc0 = ssrc;					\
 	insn->sop1.op = opcode;						\
@@ -2422,7 +2422,7 @@ DEFINE_GFX10_SOP1_B64(s_bcnt1_i32_b64, GFX10_S_BCNT1_I32_B64)
 DEFINE_GFX10_SOP1_B64(s_mov_b64, GFX10_S_MOV_B64)
 
 /* s_getpc_b64 s[sdst:sdst+1]: the address of the next instruction */
-inline u32 emit_gfx10_s_getpc_b64(union amdgcn_gfx10_insn *insn, u8 sdst)
+static inline u32 emit_gfx10_s_getpc_b64(union amdgcn_gfx10_insn *insn, u8 sdst)
 {
 	insn->sop1.ssrc0 = 0;
 	insn->sop1.op = GFX10_S_GETPC_B64;
@@ -2433,7 +2433,7 @@ inline u32 emit_gfx10_s_getpc_b64(union amdgcn_gfx10_insn *insn, u8 sdst)
 }
 
 /* s_setpc_b64 s[ssrc:ssrc+1]: a return */
-inline u32 emit_gfx10_s_setpc_b64(union amdgcn_gfx10_insn *insn, u8 ssrc)
+static inline u32 emit_gfx10_s_setpc_b64(union amdgcn_gfx10_insn *insn, u8 ssrc)
 {
 	insn->sop1.ssrc0 = ssrc;
 	insn->sop1.op = GFX10_S_SETPC_B64;
@@ -2448,8 +2448,8 @@ DEFINE_GFX10_SOP1_B64(s_swappc_b64, GFX10_S_SWAPPC_B64)
 
 /* s_and_b64 s[sdst:sdst+1], s[ssrc0:ssrc0+1], s[ssrc1:ssrc1+1] */
 #define DEFINE_GFX10_SOP2_B64(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn, u8 sdst,	\
-				u8 ssrc0, u8 ssrc1)			\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn, u8 sdst,	\
+				       u8 ssrc0, u8 ssrc1)			\
 {									\
 	insn->sop2.ssrc0 = ssrc0;					\
 	insn->sop2.ssrc1 = ssrc1;					\
@@ -2524,10 +2524,10 @@ static inline int __p2e10(struct amdgcn_param32 p)
 /* --- GFX10 SOP2 (param32) --- */
 
 #define DEFINE_GFX10_SOP2_P(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-			      struct amdgcn_param32 dst,		\
-			      struct amdgcn_param32 src0,		\
-			      struct amdgcn_param32 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				     struct amdgcn_param32 dst,		\
+				     struct amdgcn_param32 src0,		\
+				     struct amdgcn_param32 src1)		\
 {									\
 	insn->sop2.sdst = __p2e10(dst);				\
 	insn->sop2.ssrc0 = __p2e10(src0);				\
@@ -2560,9 +2560,9 @@ DEFINE_GFX10_SOP2_P(s_xor_b32,   GFX10_S_XOR_B32)
 /* --- GFX10 SOPC (param32) --- */
 
 #define DEFINE_GFX10_SOPC_P(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-			      struct amdgcn_param32 src0,		\
-			      struct amdgcn_param32 src1)		\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				     struct amdgcn_param32 src0,		\
+				     struct amdgcn_param32 src1)		\
 {									\
 	insn->sopc.ssrc0 = __p2e10(src0);				\
 	insn->sopc.ssrc1 = __p2e10(src1);				\
@@ -2603,9 +2603,9 @@ DEFINE_GFX10_SOPP_BR(s_cbranch_scc1, GFX10_S_CBRANCH_SCC1)
 
 /* --- GFX10 VOPC (v_cmp_ne_u32 param variant) --- */
 
-inline u32 emit_gfx10_v_cmp_ne_u32(union amdgcn_gfx10_insn *insn,
-				     struct amdgcn_param32 src0,
-				     struct amdgcn_param32 src1)
+static inline u32 emit_gfx10_v_cmp_ne_u32(union amdgcn_gfx10_insn *insn,
+					    struct amdgcn_param32 src0,
+					    struct amdgcn_param32 src1)
 {
 	WARN_ON(src1.type != AMDGCN_PARAM_TYPE_VGPR);
 	insn->vopc.vsrc1 = src1.v;
@@ -2623,9 +2623,9 @@ inline u32 emit_gfx10_v_cmp_ne_u32(union amdgcn_gfx10_insn *insn,
 /* --- GFX10 SMEM --- */
 
 #define DEFINE_GFX10_SMEM_P(name, opcode)				\
-inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
-			      struct amdgcn_param32 dst,		\
-			      struct amdgcn_param32 src, int offset)	\
+static inline u32 emit_gfx10_##name(union amdgcn_gfx10_insn *insn,		\
+				     struct amdgcn_param32 dst,		\
+				     struct amdgcn_param32 src, int offset)	\
 {									\
 	insn->smem.sdata = dst.v;					\
 	insn->smem.sbase = src.v / 2;					\
@@ -2643,11 +2643,11 @@ DEFINE_GFX10_SMEM_P(s_load_dwordx4, GFX10_S_LOAD_DWORDX4)
 
 /* --- GFX10 VOP3A: v_perm_b32 --- */
 
-inline u32 emit_gfx10_v_perm_b32(union amdgcn_gfx10_insn *insn,
-				  struct amdgcn_param32 dst,
-				  struct amdgcn_param32 src0,
-				  struct amdgcn_param32 src1,
-				  struct amdgcn_param32 src2)
+static inline u32 emit_gfx10_v_perm_b32(union amdgcn_gfx10_insn *insn,
+					 struct amdgcn_param32 dst,
+					 struct amdgcn_param32 src0,
+					 struct amdgcn_param32 src1,
+					 struct amdgcn_param32 src2)
 {
 	WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR);
 	/* VOP3 does not support literal constants on GFX10 */

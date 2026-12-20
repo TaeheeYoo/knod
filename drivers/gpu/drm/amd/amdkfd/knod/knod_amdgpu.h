@@ -45,13 +45,13 @@ struct amdgcn_param64 {
 	u64 imm;
 };
 
-inline void knod_vset32(struct amdgcn_param32 *param, int v)
+static inline void knod_vset32(struct amdgcn_param32 *param, int v)
 {
 	param->type = AMDGCN_PARAM_TYPE_VGPR;
 	param->v = v;
 }
 
-inline void knod_vset64(struct amdgcn_param64 *param, int v)
+static inline void knod_vset64(struct amdgcn_param64 *param, int v)
 {
 	param->lo.type = AMDGCN_PARAM_TYPE_VGPR;
 	param->lo.v = v;
@@ -59,13 +59,13 @@ inline void knod_vset64(struct amdgcn_param64 *param, int v)
 	param->hi.v = v + 1;
 }
 
-inline void knod_sset32(struct amdgcn_param32 *param, int v)
+static inline void knod_sset32(struct amdgcn_param32 *param, int v)
 {
 	param->type = AMDGCN_PARAM_TYPE_SGPR;
 	param->v = v;
 }
 
-inline void knod_sset64(struct amdgcn_param64 *param, int v)
+static inline void knod_sset64(struct amdgcn_param64 *param, int v)
 {
 	param->lo.type = AMDGCN_PARAM_TYPE_SGPR;
 	param->lo.v = v;
@@ -73,7 +73,7 @@ inline void knod_sset64(struct amdgcn_param64 *param, int v)
 	param->hi.v = v + 1;
 }
 
-inline void knod_iset32(struct amdgcn_param32 *param, int v)
+static inline void knod_iset32(struct amdgcn_param32 *param, int v)
 {
 	if (v > 64 || v < -16) {
 		param->type = AMDGCN_PARAM_TYPE_LITERAL_CONST;
@@ -87,8 +87,8 @@ inline void knod_iset32(struct amdgcn_param32 *param, int v)
 	}
 }
 
-inline void knod_iset64(struct amdgcn_param64 *param,
-				     u64 v)
+static inline void knod_iset64(struct amdgcn_param64 *param,
+					    u64 v)
 {
 	int imm0 = v & ~0U;
 	int imm1 = v >> 32;
@@ -119,7 +119,7 @@ inline void knod_iset64(struct amdgcn_param64 *param,
 	}
 }
 
-inline bool knod_param_is_literal(struct amdgcn_param32 param)
+static inline bool knod_param_is_literal(struct amdgcn_param32 param)
 {
 	return param.type == AMDGCN_PARAM_TYPE_LITERAL_CONST;
 }
