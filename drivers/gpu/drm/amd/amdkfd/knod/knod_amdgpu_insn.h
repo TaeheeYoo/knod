@@ -64,24 +64,26 @@ static inline void knod_gfx12_fix(int version, struct amdgcn_insn *insn)
  * format.  @params and @args go in parentheses.
  */
 #define KNOD_UNPAREN(...)	__VA_ARGS__
-#define KNOD_EMIT_CHECKED(name, kind, params, args, check...)		\
+#define KNOD_EMIT_AS(name, enc, kind, params, args, check...)		\
 static inline void emit_##name(int version, struct amdgcn_insn *insn,	\
 			       KNOD_UNPAREN params)			\
 {									\
 	check								\
 	if (version == 11 || version == 12) {				\
-		insn->size = emit_gfx11_##name(&insn->gfx11,		\
-					       KNOD_UNPAREN args);	\
+		insn->size = emit_gfx11_##enc(&insn->gfx11,		\
+					      KNOD_UNPAREN args);	\
 		insn->type = AMDGCN_INSN_TYPE_##kind;			\
 		knod_gfx12_fix(version, insn);				\
 	} else if (version == 10) {					\
-		insn->size = emit_gfx10_##name(&insn->gfx10,		\
-					       KNOD_UNPAREN args);	\
+		insn->size = emit_gfx10_##enc(&insn->gfx10,		\
+					      KNOD_UNPAREN args);	\
 		insn->type = AMDGCN_INSN_TYPE_##kind;			\
 	} else {							\
 		WARN_ON_ONCE(1);					\
 	}								\
 }
+#define KNOD_EMIT_CHECKED(name, kind, params, args, check...)		\
+	KNOD_EMIT_AS(name, name, kind, params, args, check)
 #define KNOD_EMIT(name, kind, params, args)				\
 	KNOD_EMIT_CHECKED(name, kind, params, args)
 
@@ -118,205 +120,86 @@ static inline void emit_##n(int version, struct amdgcn_insn *insn)	\
 #define KNOD_EMIT_U8_1(n, k)	KNOD_EMIT(n, k, (u8 a), (a))
 #define KNOD_EMIT_U8_2(n, k)	KNOD_EMIT(n, k, (u8 a, u8 b), (a, b))
 #define KNOD_EMIT_U8_3(n, k)	KNOD_EMIT(n, k, (u8 a, u8 b, u8 c), (a, b, c))
+/* A compare into VCC: no literal first source; a 32-bit one's second source
+ * a VGPR.
+ */
+#define KNOD_EMIT_VOPC32(n)						\
+	KNOD_EMIT_CHECKED(n, VOPC, (KNOD_P32 dst, KNOD_P32 src), (dst, src),	\
+			  WARN_ON_ONCE(dst.type ==			\
+				       AMDGCN_PARAM_TYPE_LITERAL_CONST);	\
+			  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
+#define KNOD_EMIT_VOPC64(n)						\
+	KNOD_EMIT_CHECKED(n, VOPC, (KNOD_P64 dst, KNOD_P64 src), (dst, src),	\
+			  WARN_ON_ONCE(dst.lo.type ==			\
+				       AMDGCN_PARAM_TYPE_LITERAL_CONST);)
+/* A three-source VOP3 that takes no literal. */
+#define KNOD_EMIT_VOP3_NOLIT(n)						\
+	KNOD_EMIT_CHECKED(n, VOP3A,					\
+			  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1,	\
+			   KNOD_P32 src2),				\
+			  (dst, src0, src1, src2),			\
+			  WARN_ON(knod_param_is_literal(src0) ||	\
+				  knod_param_is_literal(src1) ||	\
+				  knod_param_is_literal(src2));)
+/* A VOP2 whose second source has to be a VGPR. */
+#define KNOD_EMIT_VOP2_AS(n, enc)					\
+	KNOD_EMIT_AS(n, enc, VOP2,					\
+		     (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1),	\
+		     (dst, src0, src1),					\
+		     WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);)
+#define KNOD_EMIT_VOP2(n)	KNOD_EMIT_VOP2_AS(n, n)
+/* A global store takes the data before the address; the encoders, the
+ * address first.
+ */
+#define KNOD_EMIT_STORE(n)						\
+	KNOD_EMIT(n, FLAT, (KNOD_P32 dst, KNOD_P32 src, int off),	\
+		  (src, dst, off))
+/* A global atomic: glc returns what was there in vdst. */
+#define KNOD_EMIT_ATOMIC(n)						\
+	KNOD_EMIT(global_atomic_##n, FLAT,				\
+		  (KNOD_P32 vdst, KNOD_P32 addr, KNOD_P32 data, int off,	\
+		   int glc),						\
+		  (vdst, addr, data, off, glc))
 
 KNOD_EMIT_P32_2_INT(s_load_dwordx2, SMEM)
 
-KNOD_EMIT_CHECKED(v_bfe_u32, VOP3A,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1, KNOD_P32 src2),
-		  (dst, src0, src1, src2),
-		  WARN_ON(knod_param_is_literal(src0) ||
-			  knod_param_is_literal(src1) ||
-			  knod_param_is_literal(src2));)
-
-KNOD_EMIT_CHECKED(v_bfi_b32, VOP3A,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1, KNOD_P32 src2),
-		  (dst, src0, src1, src2),
-		  WARN_ON(knod_param_is_literal(src0) ||
-			  knod_param_is_literal(src1) ||
-			  knod_param_is_literal(src2));)
+KNOD_EMIT_VOP3_NOLIT(v_bfe_u32)
+KNOD_EMIT_VOP3_NOLIT(v_bfi_b32)
 
 KNOD_EMIT_P32_4(v_lshl_or_b32, VOP3A)
 
-KNOD_EMIT_CHECKED(v_perm_b32, VOP3A,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1, KNOD_P32 src2),
-		  (dst, src0, src1, src2),
-		  WARN_ON(knod_param_is_literal(src0) ||
-			  knod_param_is_literal(src1) ||
-			  knod_param_is_literal(src2));)
+KNOD_EMIT_VOP3_NOLIT(v_perm_b32)
 
 KNOD_EMIT_P32_2(s_mov_b32, SOP1)
 KNOD_EMIT_P32_2(v_mov_b32_e32, VOP1)
 
 KNOD_EMIT_P32_3(v_add_co_u32, VOP3B)
 
-static inline void emit_v_add_co_ci_u32_e32(int version,
-				     struct amdgcn_insn *insn,
-				     struct amdgcn_param32 dst,
-				     struct amdgcn_param32 src0,
-				     struct amdgcn_param32 src1)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_v_add_co_ci_u32_e32(&insn->gfx11,
-							    dst, src0,
-							    src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_v_add_co_ci_u32_e32(&insn->gfx10,
-							    dst, src0,
-							    src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_P32_3(v_add_co_ci_u32_e32, VOP2)
 
 /* No carry in/out */
-static inline void emit_v_add_u32(int version, struct amdgcn_insn *insn,
-			      struct amdgcn_param32 dst,
-			      struct amdgcn_param32 src0,
-			      struct amdgcn_param32 src1)
-{
-	if (version == 11 || version == 12) {
-		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
-		insn->size = emit_gfx11_v_add_nc_u32(&insn->gfx11, dst,
-						     src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
-		insn->size = emit_gfx10_v_add_nc_u32(&insn->gfx10, dst,
-						     src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_VOP2_AS(v_add_u32, v_add_nc_u32)
 
 /* No carry in/out */
-static inline void emit_v_sub_u32(int version, struct amdgcn_insn *insn,
-			      struct amdgcn_param32 dst,
-			      struct amdgcn_param32 src0,
-			      struct amdgcn_param32 src1)
-{
-	if (version == 11 || version == 12) {
-		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
-		insn->size = emit_gfx11_v_sub_nc_u32(&insn->gfx11, dst,
-						     src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
-		insn->size = emit_gfx10_v_sub_nc_u32(&insn->gfx10, dst,
-						     src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_VOP2_AS(v_sub_u32, v_sub_nc_u32)
 
-KNOD_EMIT_CHECKED(v_xor_b32_e32, VOP2,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1),
-		  (dst, src0, src1),
-		  WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_or_b32_e32, VOP2,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1),
-		  (dst, src0, src1),
-		  WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_and_b32_e32, VOP2,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1),
-		  (dst, src0, src1),
-		  WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-static inline void emit_v_sub_co_ci_u32_e32(int version,
-				     struct amdgcn_insn *insn,
-				     struct amdgcn_param32 dst,
-				     struct amdgcn_param32 src0,
-				     struct amdgcn_param32 src1)
-{
-	if (version == 11 || version == 12) {
-		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
-		insn->size = emit_gfx11_v_sub_co_ci_u32_e32(&insn->gfx11,
-							    dst, src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);
-		insn->size = emit_gfx10_v_sub_co_ci_u32_e32(&insn->gfx10,
-							    dst, src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP2;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_VOP2(v_xor_b32_e32)
+KNOD_EMIT_VOP2(v_or_b32_e32)
+KNOD_EMIT_VOP2(v_and_b32_e32)
+KNOD_EMIT_VOP2(v_sub_co_ci_u32_e32)
 
 KNOD_EMIT_P32_3(v_sub_co_u32, VOP3B)
 
 KNOD_EMIT_P32_3(v_mul_lo_u32, VOP3A)
 
-static inline void emit_v_mbcnt_lo_u32_b32(int version,
-				    struct amdgcn_insn *insn,
-				    struct amdgcn_param32 dst,
-				    struct amdgcn_param32 src0,
-				    struct amdgcn_param32 src1)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_v_mbcnt_lo_u32_b32(&insn->gfx11,
-							    dst, src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP3A;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_v_mbcnt_lo_u32_b32(&insn->gfx10,
-							    dst, src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP3A;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_P32_3(v_mbcnt_lo_u32_b32, VOP3A)
 
-static inline void emit_v_mbcnt_hi_u32_b32(int version,
-				    struct amdgcn_insn *insn,
-				    struct amdgcn_param32 dst,
-				    struct amdgcn_param32 src0,
-				    struct amdgcn_param32 src1)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_v_mbcnt_hi_u32_b32(&insn->gfx11,
-							    dst, src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP3A;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_v_mbcnt_hi_u32_b32(&insn->gfx10,
-							    dst, src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP3A;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_P32_3(v_mbcnt_hi_u32_b32, VOP3A)
 
 KNOD_EMIT_P32_3(v_mul_hi_u32, VOP3A)
 
-static inline void emit_v_lshlrev_b64(int version, struct amdgcn_insn *insn,
-			       struct amdgcn_param64 dst,
-			       struct amdgcn_param64 src0,
-			       struct amdgcn_param64 src1)
-{
-	/* D.u64 = S1.u64 << S0.u[5:0]. */
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_v_lshlrev_b64(&insn->gfx11, dst,
-						      src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP3A;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_v_lshlrev_b64(&insn->gfx10, dst,
-						      src0, src1);
-		insn->type = AMDGCN_INSN_TYPE_VOP3A;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+/* D.u64 = S1.u64 << S0.u[5:0]. */
+KNOD_EMIT_P64_3(v_lshlrev_b64, VOP3A)
 
 KNOD_EMIT_CHECKED(v_lshrrev_b64, VOP3A,
 		  (KNOD_P64 dst, KNOD_P64 src0, KNOD_P64 src1),
@@ -326,144 +209,34 @@ KNOD_EMIT_CHECKED(v_lshrrev_b64, VOP3A,
 KNOD_EMIT_P64_3(v_ashrrev_i64, VOP3A)
 KNOD_EMIT_P32_3(v_ashrrev_i32, VOP3A)
 
-KNOD_EMIT_CHECKED(v_lshlrev_b32, VOP2,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1),
-		  (dst, src0, src1),
-		  WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_lshrrev_b32, VOP2,
-		  (KNOD_P32 dst, KNOD_P32 src0, KNOD_P32 src1),
-		  (dst, src0, src1),
-		  WARN_ON_ONCE(src1.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_eq_u64, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_ne_u32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_eq_u32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_gt_u64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_gt_i64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_ge_u32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_gt_u32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_lt_u32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_le_u32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_gt_i32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_ge_i32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_lt_i32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
-
-KNOD_EMIT_CHECKED(v_cmp_le_i32, VOPC,
-		  (KNOD_P32 dst, KNOD_P32 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);
-		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
+KNOD_EMIT_VOP2(v_lshlrev_b32)
+KNOD_EMIT_VOP2(v_lshrrev_b32)
+KNOD_EMIT_VOPC32(v_cmp_eq_u64)
+KNOD_EMIT_VOPC32(v_cmp_ne_u32)
+KNOD_EMIT_VOPC32(v_cmp_eq_u32)
+KNOD_EMIT_VOPC64(v_cmp_gt_u64)
+KNOD_EMIT_VOPC64(v_cmp_gt_i64)
+KNOD_EMIT_VOPC32(v_cmp_ge_u32)
+KNOD_EMIT_VOPC32(v_cmp_gt_u32)
+KNOD_EMIT_VOPC32(v_cmp_lt_u32)
+KNOD_EMIT_VOPC32(v_cmp_le_u32)
+KNOD_EMIT_VOPC32(v_cmp_gt_i32)
+KNOD_EMIT_VOPC32(v_cmp_ge_i32)
+KNOD_EMIT_VOPC32(v_cmp_lt_i32)
+KNOD_EMIT_VOPC32(v_cmp_le_i32)
 
 /* EXEC &= (src0 < src1), per-lane mask update */
 
-KNOD_EMIT_CHECKED(v_cmp_ge_u64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_ge_i64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_lt_u64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_lt_i64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_le_u64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
-
-KNOD_EMIT_CHECKED(v_cmp_le_i64, VOPC,
-		  (KNOD_P64 dst, KNOD_P64 src),
-		  (dst, src),
-		  WARN_ON_ONCE(dst.lo.type == AMDGCN_PARAM_TYPE_LITERAL_CONST);)
+KNOD_EMIT_VOPC64(v_cmp_ge_u64)
+KNOD_EMIT_VOPC64(v_cmp_ge_i64)
+KNOD_EMIT_VOPC64(v_cmp_lt_u64)
+KNOD_EMIT_VOPC64(v_cmp_lt_i64)
+KNOD_EMIT_VOPC64(v_cmp_le_u64)
+KNOD_EMIT_VOPC64(v_cmp_le_i64)
 
 KNOD_EMIT_P32_2_S16(global_load_ubyte, FLAT)
 
-static inline void emit_global_load_ushort(int version,
-				    struct amdgcn_insn *insn,
-				    struct amdgcn_param32 dst,
-				    struct amdgcn_param32 src,
-				    short off)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_global_load_ushort(&insn->gfx11,
-							   dst, src, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_global_load_ushort(&insn->gfx10,
-							   dst, src, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_P32_2_S16(global_load_ushort, FLAT)
 
 KNOD_EMIT_CHECKED(global_load_dword, FLAT,
 		  (KNOD_P32 dst, KNOD_P32 src, short off),
@@ -472,43 +245,13 @@ KNOD_EMIT_CHECKED(global_load_dword, FLAT,
 		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
 
 /* Scratch: gfx11 is handed FLAT_SCRATCH, gfx10 has the blob build it. */
-static inline void emit_scratch_load_dword(int version,
-					   struct amdgcn_insn *insn,
-					   struct amdgcn_param32 dst, short off)
-{
-	WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR);
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_scratch_load_dword(&insn->gfx11, dst,
-							   off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_scratch_load_dword(&insn->gfx10, dst,
-							   off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_CHECKED(scratch_load_dword, FLAT, (KNOD_P32 dst, short off),
+		  (dst, off),
+		  WARN_ON(dst.type != AMDGCN_PARAM_TYPE_VGPR);)
 
-static inline void emit_scratch_store_dword(int version,
-					    struct amdgcn_insn *insn,
-					    struct amdgcn_param32 src, short off)
-{
-	WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_scratch_store_dword(&insn->gfx11, src,
-							    off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_scratch_store_dword(&insn->gfx10, src,
-							    off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_CHECKED(scratch_store_dword, FLAT, (KNOD_P32 src, short off),
+		  (src, off),
+		  WARN_ON(src.type != AMDGCN_PARAM_TYPE_VGPR);)
 
 /* Arming FLAT_SCRATCH is gfx10's alone: gfx11 is handed it. */
 /* LDS, with the whole sixteen-bit offset: DS_*_B32 reads offset1:offset0 as
@@ -561,143 +304,32 @@ static inline void emit_ds_write_b32(int version, struct amdgcn_insn *insn,
 KNOD_EMIT_P32_3(s_add_u32, SOP2)
 KNOD_EMIT_P32_3(s_addc_u32, SOP2)
 
-static inline void emit_global_load_dwordx2(int version,
-				     struct amdgcn_insn *insn,
-				     struct amdgcn_param32 dst,
-				     struct amdgcn_param32 src,
-				     short off)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_global_load_dwordx2(&insn->gfx11,
-							    dst, src, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_global_load_dwordx2(&insn->gfx10,
-							    dst, src, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_P32_2_S16(global_load_dwordx2, FLAT)
 
-static inline void emit_global_store_byte(int version, struct amdgcn_insn *insn,
-				   struct amdgcn_param32 dst,
-				   struct amdgcn_param32 src, int off)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_global_store_byte(&insn->gfx11,
-							  src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_global_store_byte(&insn->gfx10,
-							  src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
-
-#define DEFINE_EMIT_GLOBAL_ATOMIC(name)					\
-static inline void emit_global_atomic_##name(int version,		\
-				      struct amdgcn_insn *insn,		\
-				      struct amdgcn_param32 vdst,	\
-				      struct amdgcn_param32 addr,	\
-				      struct amdgcn_param32 data,	\
-				      int off, int glc)			\
-{									\
-	if (version == 11 || version == 12) {				\
-		insn->size = emit_gfx11_global_atomic_##name(		\
-			&insn->gfx11, vdst, addr, data, off, glc);	\
-		insn->type = AMDGCN_INSN_TYPE_FLAT;			\
-		knod_gfx12_fix(version, insn);				\
-	} else if (version == 10) {					\
-		insn->size = emit_gfx10_global_atomic_##name(		\
-			&insn->gfx10, vdst, addr, data, off, glc);	\
-		insn->type = AMDGCN_INSN_TYPE_FLAT;			\
-	} else {							\
-		WARN_ON_ONCE(1);						\
-	}								\
-}
-
-DEFINE_EMIT_GLOBAL_ATOMIC(add)
-DEFINE_EMIT_GLOBAL_ATOMIC(and)
-DEFINE_EMIT_GLOBAL_ATOMIC(or)
-DEFINE_EMIT_GLOBAL_ATOMIC(xor)
-DEFINE_EMIT_GLOBAL_ATOMIC(swap)
-DEFINE_EMIT_GLOBAL_ATOMIC(cmpswap)
-DEFINE_EMIT_GLOBAL_ATOMIC(add_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(and_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(or_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(xor_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(swap_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(cmpswap_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(smin)
-DEFINE_EMIT_GLOBAL_ATOMIC(umin)
-DEFINE_EMIT_GLOBAL_ATOMIC(smax)
-DEFINE_EMIT_GLOBAL_ATOMIC(umax)
-DEFINE_EMIT_GLOBAL_ATOMIC(smin_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(umin_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(smax_x2)
-DEFINE_EMIT_GLOBAL_ATOMIC(umax_x2)
-
-static inline void emit_global_store_short(int version,
-				    struct amdgcn_insn *insn,
-				    struct amdgcn_param32 dst,
-				    struct amdgcn_param32 src, int off)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_global_store_short(&insn->gfx11,
-							   src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_global_store_short(&insn->gfx10,
-							   src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
-
-static inline void emit_global_store_dword(int version,
-				    struct amdgcn_insn *insn,
-				    struct amdgcn_param32 dst,
-				    struct amdgcn_param32 src, int off)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_global_store_dword(&insn->gfx11,
-							   src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_global_store_dword(&insn->gfx10,
-							   src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
-
-static inline void emit_global_store_dwordx2(int version,
-				      struct amdgcn_insn *insn,
-				      struct amdgcn_param32 dst,
-				      struct amdgcn_param32 src, int off)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_global_store_dwordx2(&insn->gfx11,
-							     src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_global_store_dwordx2(&insn->gfx10,
-							     src, dst, off);
-		insn->type = AMDGCN_INSN_TYPE_FLAT;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_STORE(global_store_byte)
+KNOD_EMIT_ATOMIC(add)
+KNOD_EMIT_ATOMIC(and)
+KNOD_EMIT_ATOMIC(or)
+KNOD_EMIT_ATOMIC(xor)
+KNOD_EMIT_ATOMIC(swap)
+KNOD_EMIT_ATOMIC(cmpswap)
+KNOD_EMIT_ATOMIC(add_x2)
+KNOD_EMIT_ATOMIC(and_x2)
+KNOD_EMIT_ATOMIC(or_x2)
+KNOD_EMIT_ATOMIC(xor_x2)
+KNOD_EMIT_ATOMIC(swap_x2)
+KNOD_EMIT_ATOMIC(cmpswap_x2)
+KNOD_EMIT_ATOMIC(smin)
+KNOD_EMIT_ATOMIC(umin)
+KNOD_EMIT_ATOMIC(smax)
+KNOD_EMIT_ATOMIC(umax)
+KNOD_EMIT_ATOMIC(smin_x2)
+KNOD_EMIT_ATOMIC(umin_x2)
+KNOD_EMIT_ATOMIC(smax_x2)
+KNOD_EMIT_ATOMIC(umax_x2)
+KNOD_EMIT_STORE(global_store_short)
+KNOD_EMIT_STORE(global_store_dword)
+KNOD_EMIT_STORE(global_store_dwordx2)
 
 KNOD_EMIT_S16(s_branch, SOPP)
 
@@ -705,23 +337,7 @@ KNOD_EMIT_S16(s_branch, SOPP)
  * Use raw SGPR indices; EXEC=126, VCC=106, integer_0=128.
  */
 
-static inline void emit_s_and_saveexec_b64(int version,
-				    struct amdgcn_insn *insn,
-				    u8 sdst, u8 ssrc)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_s_and_saveexec_b64(&insn->gfx11,
-							    sdst, ssrc);
-		insn->type = AMDGCN_INSN_TYPE_SOP1;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_s_and_saveexec_b64(&insn->gfx10,
-							    sdst, ssrc);
-		insn->type = AMDGCN_INSN_TYPE_SOP1;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_U8_2(s_and_saveexec_b64, SOP1)
 
 KNOD_EMIT_U8_2(s_bcnt1_i32_b64, SOP1)
 KNOD_EMIT_U8_1(s_getpc_b64, SOP1)
@@ -770,20 +386,7 @@ static inline void emit_s_waitcnt_store(int version, struct amdgcn_insn *insn)
 
 KNOD_EMIT_0(s_waitcnt_vmcnt, SOPP)
 
-static inline void emit_s_waitcnt_vmcnt_lgkmcnt(int version,
-						struct amdgcn_insn *insn)
-{
-	if (version == 11 || version == 12) {
-		insn->size = emit_gfx11_s_waitcnt_vmcnt_lgkmcnt(&insn->gfx11);
-		insn->type = AMDGCN_INSN_TYPE_SOPP;
-		knod_gfx12_fix(version, insn);
-	} else if (version == 10) {
-		insn->size = emit_gfx10_s_waitcnt_vmcnt_lgkmcnt(&insn->gfx10);
-		insn->type = AMDGCN_INSN_TYPE_SOPP;
-	} else {
-		WARN_ON_ONCE(1);
-	}
-}
+KNOD_EMIT_0(s_waitcnt_vmcnt_lgkmcnt, SOPP)
 
 KNOD_EMIT_0(s_code_end, SOPP)
 
