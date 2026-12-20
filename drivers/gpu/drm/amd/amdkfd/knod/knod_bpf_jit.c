@@ -2791,38 +2791,6 @@ static int knod_bpf_jit_ja(struct knod_bpf_priv *priv,
 {
 	switch (code) {
 	case BPF_JMP32 | BPF_JA | BPF_K:
-		if (meta->branch_type == KNOD_BR_DIRECT_EXIT) {
-			knod_bpf_emit_direct_exit_retval(priv, meta,
-					meta->merge_point);
-
-			/* Unconditional goto exit:
-			 * all active lanes done
-			 */
-			knod_emit(priv, meta, s_or_b64,
-				  knod_prog->done_mask_sreg,
-				  knod_prog->done_mask_sreg,
-				  AMDGCN_SREG_EXEC_LO);
-			knod_emit(priv, meta, s_mov_b64,
-				  AMDGCN_SREG_EXEC_LO,
-				  AMDGCN_SREG_INTEGER_0);
-		} else if (meta->branch_type == KNOD_BR_FORWARD_GOTO) {
-			/* Structurized: save all active lanes, clear
-			 * EXEC.  Lanes resume at merge_point (target).
-			 */
-			knod_emit(priv, meta, s_mov_b64,
-				  meta->exec_save_sreg,
-				  AMDGCN_SREG_EXEC_LO);
-			knod_emit(priv, meta, s_mov_b64,
-				  AMDGCN_SREG_EXEC_LO,
-				  AMDGCN_SREG_INTEGER_0);
-		} else {
-			/* Reorder classifies every JA as FORWARD_GOTO
-			 * or DIRECT_EXIT; reaching here is a bug.
-			 */
-			WARN_ON_ONCE(1);
-			return -EINVAL;
-		}
-		break;
 	case BPF_JMP | BPF_JA | BPF_K:
 		if (meta->branch_type == KNOD_BR_DIRECT_EXIT) {
 			knod_bpf_emit_direct_exit_retval(priv, meta,
@@ -2862,11 +2830,44 @@ static int knod_bpf_jit_ja(struct knod_bpf_priv *priv,
 	return 0;
 }
 
-static int knod_bpf_jit_cond(struct knod_bpf_priv *priv,
+typedef void (*knod_cmp32_fn)(int version, struct amdgcn_insn *insn,
+			      struct amdgcn_param32 dst,
+			      struct amdgcn_param32 src);
+typedef void (*knod_cmp64_fn)(int version, struct amdgcn_insn *insn,
+			      struct amdgcn_param64 dst,
+			      struct amdgcn_param64 src);
+
+/* v_cmp_eq_u64 names its pairs by their low halves. */
+static void knod_emit_cmp_eq_u64(int version, struct amdgcn_insn *insn,
+				 struct amdgcn_param64 dst,
+				 struct amdgcn_param64 src)
+{
+	emit_v_cmp_eq_u64(version, insn, dst.lo, src.lo);
+}
+
+/* A conditional jump's compare, by BPF_OP >> 4.  JNE compares equal, and
+ * the branch takes the other side (jump_neg_op).
+ */
+static const struct {
+	knod_cmp32_fn c32;
+	knod_cmp64_fn c64;
+} knod_jmp_cmp[16] = {
+	[BPF_JEQ >> 4]	= { emit_v_cmp_eq_u32, knod_emit_cmp_eq_u64 },
+	[BPF_JNE >> 4]	= { emit_v_cmp_eq_u32, knod_emit_cmp_eq_u64 },
+	[BPF_JGT >> 4]	= { emit_v_cmp_gt_u32, emit_v_cmp_gt_u64 },
+	[BPF_JGE >> 4]	= { emit_v_cmp_ge_u32, emit_v_cmp_ge_u64 },
+	[BPF_JLT >> 4]	= { emit_v_cmp_lt_u32, emit_v_cmp_lt_u64 },
+	[BPF_JLE >> 4]	= { emit_v_cmp_le_u32, emit_v_cmp_le_u64 },
+	[BPF_JSGT >> 4]	= { emit_v_cmp_gt_i32, emit_v_cmp_gt_i64 },
+	[BPF_JSGE >> 4]	= { emit_v_cmp_ge_i32, emit_v_cmp_ge_i64 },
+	[BPF_JSLT >> 4]	= { emit_v_cmp_lt_i32, emit_v_cmp_lt_i64 },
+	[BPF_JSLE >> 4]	= { emit_v_cmp_le_i32, emit_v_cmp_le_i64 },
+};
+
+static int knod_bpf_jit_jset(struct knod_bpf_priv *priv,
 			     struct knod_prog *knod_prog,
 			     struct knod_insn_meta *meta, u8 code)
 {
-	struct amdgcn_param64 param64[2];
 	struct amdgcn_param32 param[3];
 	int s = meta->insn.src_reg;
 	int d = meta->insn.dst_reg;
@@ -2874,366 +2875,6 @@ static int knod_bpf_jit_cond(struct knod_bpf_priv *priv,
 	short off = meta->insn.off;
 
 	switch (code) {
-	case BPF_JMP32 | BPF_JEQ | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_eq_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JEQ | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_eq_u64, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JEQ | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_eq_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JEQ | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_eq_u64, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JGT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_gt_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JGT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_gt_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JGT | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_gt_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JGT | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_gt_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JGE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_ge_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JGE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_ge_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JGE | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_ge_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JGE | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_ge_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JLT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_lt_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JLT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_lt_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JLT | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_lt_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JLT | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_lt_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JLE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_le_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JLE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_le_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JLE | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_le_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JLE | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_le_u64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSGT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_gt_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSGT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_gt_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSGT | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_gt_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSGT | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_gt_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSGE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_ge_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSGE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_ge_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSGE | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_ge_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSGE | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_ge_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSLT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_lt_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSLT | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_lt_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSLT | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_lt_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSLT | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_lt_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSLE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_le_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSLE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_le_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JSLE | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_le_i32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JSLE | BPF_X:
-		knod_vset64(&param64[0], KNOD_BPF_VREG(d));
-		knod_vset64(&param64[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_le_i64, param64[0],
-			  param64[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
 	case BPF_JMP32 | BPF_JSET | BPF_K:
 		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
 		knod_iset32(&param[1], imm);
@@ -3296,49 +2937,57 @@ static int knod_bpf_jit_cond(struct knod_bpf_priv *priv,
 			  param[1], param[2]);
 		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
 		break;
-	case BPF_JMP32 | BPF_JNE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_eq_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JNE | BPF_K:
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_iset32(&param[1], imm);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_AMDGPU_TMP_VREG0_HI);
-		knod_iset32(&param[1], (s32)imm < 0 ? U32_MAX : 0);
-		knod_emit(priv, meta, v_mov_b32_e32, param[0],
-			  param[1]);
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_AMDGPU_TMP_VREG0_LO);
-		knod_emit(priv, meta, v_cmp_eq_u64, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP32 | BPF_JNE | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_eq_u32, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
-	case BPF_JMP | BPF_JNE | BPF_X:
-		knod_vset32(&param[0], KNOD_BPF_VREG(d));
-		knod_vset32(&param[1], KNOD_BPF_VREG(s));
-		knod_emit(priv, meta, v_cmp_eq_u64, param[0],
-			  param[1]);
-		knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
-		break;
 	default:
 		return -EOPNOTSUPP;
 	}
+	return 0;
+}
+
+/* A conditional jump: the compare into VCC, then the branch on it.  An
+ * immediate goes through a register first, widened signed for 64 bits.
+ */
+static int knod_bpf_jit_cond(struct knod_bpf_priv *priv,
+			     struct knod_prog *knod_prog,
+			     struct knod_insn_meta *meta, u8 code)
+{
+	struct amdgcn_param64 dst, src;
+	struct amdgcn_param32 tmp, k;
+	bool is64 = BPF_CLASS(code) == BPF_JMP;
+	int s = meta->insn.src_reg;
+	int d = meta->insn.dst_reg;
+	int imm = meta->insn.imm;
+	short off = meta->insn.off;
+	u8 op = BPF_OP(code) >> 4;
+
+	if (BPF_OP(code) == BPF_JSET)
+		return knod_bpf_jit_jset(priv, knod_prog, meta, code);
+	if (!knod_jmp_cmp[op].c32)
+		return -EOPNOTSUPP;
+
+	knod_vset64(&dst, KNOD_BPF_VREG(d));
+	if (BPF_SRC(code) == BPF_K) {
+		knod_vset32(&tmp, KNOD_AMDGPU_TMP_VREG0_LO);
+		knod_iset32(&k, imm);
+		knod_emit(priv, meta, v_mov_b32_e32, tmp, k);
+		if (is64) {
+			knod_vset32(&tmp, KNOD_AMDGPU_TMP_VREG0_HI);
+			knod_iset32(&k, (s32)imm < 0 ? U32_MAX : 0);
+			knod_emit(priv, meta, v_mov_b32_e32, tmp, k);
+		}
+		knod_vset64(&src, KNOD_AMDGPU_TMP_VREG0_LO);
+	} else {
+		knod_vset64(&src, KNOD_BPF_VREG(s));
+	}
+	if (is64)
+		knod_jmp_cmp[op].c64(priv->isa_version,
+				     &meta->amdgpu_insn[meta->amdgpu_insns],
+				     dst, src);
+	else
+		knod_jmp_cmp[op].c32(priv->isa_version,
+				     &meta->amdgpu_insn[meta->amdgpu_insns],
+				     dst.lo, src.lo);
+	meta->amdgpu_insns++;
+	knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
 	return 0;
 }
 
