@@ -310,6 +310,16 @@ struct knod_insn_meta {
 	struct list_head l;
 };
 
+/* Emit with @fn, an emitter picked at run time, and move the cursor on. */
+#define knod_emit_op(priv, meta, fn, ...)				\
+	do {								\
+		struct knod_insn_meta *__m = (meta);			\
+									\
+		(fn)((priv)->isa_version,				\
+		     &__m->amdgpu_insn[__m->amdgpu_insns], ##__VA_ARGS__);	\
+		__m->amdgpu_insns++;					\
+	} while (0)
+
 /* Encode one GPU instruction at @meta's running slot and advance it.
  * @meta->amdgpu_insns is both the cursor during emission and the final
  * instruction count afterwards.  @fn names a knod_amdgpu_insn.h encoder
@@ -317,14 +327,7 @@ struct knod_insn_meta {
  * pastes it back, so call sites read knod_emit(priv, meta, v_add32, ...).
  */
 #define knod_emit(priv, meta, fn, ...)					\
-	do {								\
-		struct knod_insn_meta *__m = (meta);			\
-									\
-		emit_##fn((priv)->isa_version,				\
-			  &__m->amdgpu_insn[__m->amdgpu_insns],		\
-			  ##__VA_ARGS__);				\
-		__m->amdgpu_insns++;					\
-	} while (0)
+	knod_emit_op(priv, meta, emit_##fn, ##__VA_ARGS__)
 
 /* JIT debug/error trace: auto-prefix with "knod_jit <func>:<line>".
  * knod_jit_dbg() is a pr_debug(), so it is off by default and toggled
