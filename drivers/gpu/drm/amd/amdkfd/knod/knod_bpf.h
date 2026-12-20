@@ -337,7 +337,7 @@ struct knod_insn_meta {
 
 #define BPF_SIZE_MASK   0x18
 
-struct knod_bb;		/* basic-block CFG analysis (knod_bpf.c) */
+struct knod_bb;		/* basic-block CFG analysis (knod_bpf_cfg.c) */
 
 /*
  * A function as one BPF-to-BPF call reaches it: a copy of its instructions
