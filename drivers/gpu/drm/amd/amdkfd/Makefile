@@ -79,5 +79,10 @@ AMDKFD_FILES += $(AMDKFD_PATH)/kfd_knod.o \
 		$(AMDKFD_PATH)/kfd_knod_ipsec.o
 endif
 
-obj-$(CONFIG_HSA_AMD_KNOD_BPF) += $(AMDKFD_PATH)/knod/knod_bpf.o
+# One module of several files.  Named with no path, as amdgpu is: a
+# composite's name becomes its KBUILD_MODNAME, path and all.
+obj-$(CONFIG_HSA_AMD_KNOD_BPF) += knod_bpf.o
+knod_bpf-y := $(addprefix $(AMDKFD_PATH)/knod/, knod_bpf_main.o \
+		knod_bpf_map.o knod_bpf_verifier.o knod_bpf_cfg.o \
+		knod_bpf_order.o knod_bpf_jit.o knod_bpf_debugfs.o)
 obj-$(CONFIG_HSA_AMD_KNOD_CRYPTO) += $(AMDKFD_PATH)/knod/knod_crypto.o
