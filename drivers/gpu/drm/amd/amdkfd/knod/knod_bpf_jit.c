@@ -2050,332 +2050,137 @@ static int knod_bpf_jit_ld(struct knod_bpf_priv *priv,
 	return 0;
 }
 
+typedef void (*knod_load_fn)(int version, struct amdgcn_insn *insn,
+			     struct amdgcn_param32 dst,
+			     struct amdgcn_param32 src, short off);
+typedef void (*knod_store_fn)(int version, struct amdgcn_insn *insn,
+			      struct amdgcn_param32 dst,
+			      struct amdgcn_param32 src, int off);
+
+/* A global load and store of each BPF size, by BPF_SIZE >> 3. */
+static const knod_load_fn knod_load_ops[4] = {
+	[BPF_B >> 3]	= emit_global_load_ubyte,
+	[BPF_H >> 3]	= emit_global_load_ushort,
+	[BPF_W >> 3]	= emit_global_load_dword,
+	[BPF_DW >> 3]	= emit_global_load_dwordx2,
+};
+
+static const knod_store_fn knod_store_ops[4] = {
+	[BPF_B >> 3]	= emit_global_store_byte,
+	[BPF_H >> 3]	= emit_global_store_short,
+	[BPF_W >> 3]	= emit_global_store_dword,
+	[BPF_DW >> 3]	= emit_global_store_dwordx2,
+};
+
+/* A context field of four bytes or more, which the context keeps eight
+ * bytes apart: data and data_end are the engine's registers, the rest a
+ * load of the whole field.
+ */
+static void knod_bpf_ldx_ctx(struct knod_bpf_priv *priv,
+			     struct knod_insn_meta *meta, int d, int s,
+			     short off)
+{
+	struct amdgcn_param32 lo, hi;
+
+	if (off == offsetof(struct xdp_md, data)) {
+		knod_vset32(&lo, KNOD_AMDGPU_DATA_VREG_LO);
+		knod_vset32(&hi, KNOD_AMDGPU_DATA_VREG_HI);
+	} else if (off == offsetof(struct xdp_md, data_end)) {
+		knod_vset32(&lo, KNOD_AMDGPU_DATA_END_VREG_LO);
+		knod_vset32(&hi, KNOD_AMDGPU_DATA_END_VREG_HI);
+	} else {
+		knod_emit(priv, meta, global_load_dwordx2, bpf_reg64[d].lo,
+			  bpf_reg64[s].lo, off * 2);
+		return;
+	}
+	knod_mov32(priv, meta, bpf_reg64[d].lo, lo);
+	knod_mov32(priv, meta, bpf_reg64[d].hi, hi);
+}
+
 static int knod_bpf_jit_ldx(struct knod_bpf_priv *priv,
 			    struct knod_insn_meta *meta, u8 code)
 {
-	struct amdgcn_param32 p32[2];
-	short stack_off;
+	knod_load_fn load = knod_load_ops[BPF_SIZE(code) >> 3];
+	int bytes = bpf_size_to_bytes(BPF_SIZE(code));
+	int type = meta->ptr.type;
 	int s = meta->insn.src_reg;
 	int d = meta->insn.dst_reg;
 	short off = meta->insn.off;
+	struct amdgcn_param32 zero;
+	short stack_off;
 
-	switch (code) {
-	case BPF_LDX | BPF_MEM | BPF_B:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->sreg.stack_off + off;
-			knod_bpf_load_size(priv, meta,
-					       &bpf_reg64[d],
-					       &stack[0],
-					       sizeof(unsigned char),
-					       512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_load_ubyte,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_load_ubyte,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_load_ubyte,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta, global_load_ubyte,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
-		knod_wait_vmcnt(priv, meta);
-		knod_iset32(&p32[0], 0);
-		knod_mov32(priv, meta, bpf_reg64[d].hi, p32[0]);
+	if (BPF_MODE(code) != BPF_MEM)
+		return -EOPNOTSUPP;
+
+	switch (type) {
+	case PTR_TO_STACK:
+		stack_off = meta->sreg.stack_off + off;
+		knod_bpf_load_size(priv, meta, &bpf_reg64[d], &stack[0], bytes,
+				   512 + stack_off);
 		break;
-	case BPF_LDX | BPF_MEM | BPF_H:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->sreg.stack_off + off;
-			knod_bpf_load_size(priv, meta,
-					       &bpf_reg64[d],
-					       &stack[0],
-					       sizeof(unsigned short),
-					       512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_load_ushort,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_load_ushort,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_load_ushort,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == SCALAR_VALUE) {
-			knod_emit(priv, meta, global_load_ushort,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta,
-				  global_load_ushort,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else {
-			knod_jit_err(" type = %d\n", meta->ptr.type);
-			return -EOPNOTSUPP;
-		}
-		knod_iset32(&p32[0], 0);
-		knod_mov32(priv, meta, bpf_reg64[d].hi, p32[0]);
-		knod_wait_vmcnt(priv, meta);
+	case PTR_TO_CTX:
+		if (bytes >= 4)
+			knod_bpf_ldx_ctx(priv, meta, d, s, off);
+		else
+			knod_emit_op(priv, meta, load, bpf_reg64[d].lo,
+				     bpf_reg64[s].lo, off * 2);
 		break;
-	case BPF_LDX | BPF_MEM | BPF_W:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->sreg.stack_off + off;
-			knod_bpf_load_size(priv, meta,
-					       &bpf_reg64[d],
-					       &stack[0],
-					       sizeof(unsigned int),
-					       512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			if (off == offsetof(struct xdp_md, data)) {
-				knod_mov32(priv, meta,
-					bpf_reg64[d].lo,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_VREG_LO,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-				knod_mov32(priv, meta,
-					bpf_reg64[d].hi,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_VREG_HI,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-			} else if (off == offsetof(struct xdp_md,
-						   data_end)) {
-				knod_mov32(priv, meta,
-					bpf_reg64[d].lo,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_END_VREG_LO,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-				knod_mov32(priv, meta,
-					bpf_reg64[d].hi,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_END_VREG_HI,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-			} else {
-				emit_global_load_dwordx2(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					bpf_reg64[d].lo,
-					bpf_reg64[s].lo,
-					off * 2);
-				meta->amdgpu_insns++;
-			}
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_load_dword,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_load_dword,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta, global_load_dword,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
-		if (meta->ptr.type != PTR_TO_CTX) {
-			knod_iset32(&p32[0], 0);
-			knod_mov32(priv, meta, bpf_reg64[d].hi,
-				       p32[0]);
-		}
-		knod_wait_vmcnt(priv, meta);
-		break;
-	case BPF_LDX | BPF_MEM | BPF_DW:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->sreg.stack_off + off;
-			knod_bpf_load_size(priv, meta,
-					       &bpf_reg64[d],
-					       &stack[0],
-					       sizeof(unsigned long),
-					       512+stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			if (off == offsetof(struct xdp_md, data)) {
-				knod_mov32(priv, meta,
-					bpf_reg64[d].lo,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_VREG_LO,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-				knod_mov32(priv, meta,
-					bpf_reg64[d].hi,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_VREG_HI,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-			} else if (off == offsetof(struct xdp_md,
-						   data_end)) {
-				knod_mov32(priv, meta,
-					bpf_reg64[d].lo,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_END_VREG_LO,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-				knod_mov32(priv, meta,
-					bpf_reg64[d].hi,
-				    (struct amdgcn_param32){
-				    .v = KNOD_AMDGPU_DATA_END_VREG_HI,
-				    .type = AMDGCN_PARAM_TYPE_VGPR});
-			} else {
-				knod_emit(priv, meta,
-					  global_load_dwordx2,
-					  bpf_reg64[d].lo,
-					  bpf_reg64[s].lo, off * 2);
-			}
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_load_dwordx2,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_load_dwordx2,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta,
-				  global_load_dwordx2,
-				  bpf_reg64[d].lo,
-				  bpf_reg64[s].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
-		knod_wait_vmcnt(priv, meta);
+	case SCALAR_VALUE:
+		/* Only a halfword has been taken through one. */
+		if (BPF_SIZE(code) != BPF_H)
+			goto unsupported;
+		fallthrough;
+	case PTR_TO_MAP_VALUE:
+	case PTR_TO_MAP_KEY:
+	case PTR_TO_PACKET:
+		knod_emit_op(priv, meta, load, bpf_reg64[d].lo,
+			     bpf_reg64[s].lo, off);
 		break;
 	default:
+unsupported:
+		knod_jit_err(" type = %d\n", type);
 		return -EOPNOTSUPP;
 	}
+
+	/* What is narrower than the register zero extends; a context field
+	 * comes whole.
+	 */
+	if (bytes < 4 || (bytes == 4 && type != PTR_TO_CTX)) {
+		knod_iset32(&zero, 0);
+		knod_mov32(priv, meta, bpf_reg64[d].hi, zero);
+	}
+	knod_wait_vmcnt(priv, meta);
 	return 0;
 }
 
 static int knod_bpf_jit_stx(struct knod_bpf_priv *priv,
 			    struct knod_insn_meta *meta, u8 code)
 {
-	short stack_off;
+	knod_store_fn store = knod_store_ops[BPF_SIZE(code) >> 3];
+	int bytes = bpf_size_to_bytes(BPF_SIZE(code));
 	int s = meta->insn.src_reg;
 	int d = meta->insn.dst_reg;
 	short off = meta->insn.off;
+	short stack_off;
 
-	switch (code) {
-	case BPF_STX | BPF_MEM | BPF_B:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_bpf_store_cache_size(priv, meta,
-					&bpf_reg64[s],
-					&stack[0],
-					sizeof(u8),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_byte,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_byte,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_byte,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta, global_store_byte,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
+	if (BPF_MODE(code) != BPF_MEM)
+		return -EOPNOTSUPP;
+
+	switch (meta->ptr.type) {
+	case PTR_TO_STACK:
+		stack_off = meta->dreg.stack_off + off;
+		knod_bpf_store_cache_size(priv, meta, &bpf_reg64[s], &stack[0],
+					  bytes, 512 + stack_off);
 		break;
-	case BPF_STX | BPF_MEM | BPF_H:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_bpf_store_cache_size(priv, meta,
-					&bpf_reg64[s],
-					&stack[0],
-					sizeof(u16),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_short,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_short,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_short,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta,
-				  global_store_short,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
+	case PTR_TO_CTX:
+		knod_emit_op(priv, meta, store, bpf_reg64[s].lo,
+			     bpf_reg64[d].lo, off * 2);
 		break;
-	case BPF_STX | BPF_MEM | BPF_W:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_bpf_store_cache_size(priv, meta,
-					&bpf_reg64[s],
-					&stack[0],
-					sizeof(u32),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_dword,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_dword,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_dword,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta,
-				  global_store_dword,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
-		break;
-	case BPF_STX | BPF_MEM | BPF_DW:
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_bpf_store_cache_size(priv, meta,
-					&bpf_reg64[s],
-					&stack[0],
-					sizeof(u64),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_dwordx2,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_dwordx2,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_dwordx2,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_emit(priv, meta,
-				  global_store_dwordx2,
-				  bpf_reg64[s].lo,
-				  bpf_reg64[d].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
+	case PTR_TO_MAP_VALUE:
+	case PTR_TO_MAP_KEY:
+	case PTR_TO_PACKET:
+		knod_emit_op(priv, meta, store, bpf_reg64[s].lo,
+			     bpf_reg64[d].lo, off);
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -2383,256 +2188,116 @@ static int knod_bpf_jit_stx(struct knod_bpf_priv *priv,
 	return 0;
 }
 
+typedef void (*knod_atomic_fn)(int version, struct amdgcn_insn *insn,
+			       struct amdgcn_param32 vdst,
+			       struct amdgcn_param32 addr,
+			       struct amdgcn_param32 data, int off, int glc);
+
+/* The global atomic for a BPF atomic op, by size; anything but add, and,
+ * xor and or is an exchange.
+ */
+static knod_atomic_fn knod_bpf_atomic_fn(int op, bool is_dw)
+{
+	switch (op) {
+	case BPF_ADD:
+		return is_dw ? emit_global_atomic_add_x2 : emit_global_atomic_add;
+	case BPF_AND:
+		return is_dw ? emit_global_atomic_and_x2 : emit_global_atomic_and;
+	case BPF_OR:
+		return is_dw ? emit_global_atomic_or_x2 : emit_global_atomic_or;
+	case BPF_XOR:
+		return is_dw ? emit_global_atomic_xor_x2 : emit_global_atomic_xor;
+	default:
+		return is_dw ? emit_global_atomic_swap_x2 :
+			       emit_global_atomic_swap;
+	}
+}
+
+/*
+ * BPF atomic: *(dst + off) op= src; with BPF_FETCH, src gets the old value.
+ * BPF_CMPXCHG compares with r0, stores src, and returns the old value in r0.
+ * glc=1 returns the old value in vdst; an op that fetches nothing is sent
+ * with glc=0 and not waited for.
+ */
 static int knod_bpf_jit_atomic(struct knod_bpf_priv *priv,
 			       struct knod_insn_meta *meta, u8 code)
 {
-	bool is_dw, fetch;
-	int atomic_op;
+	bool is_dw = BPF_SIZE(code) == BPF_DW;
 	int s = meta->insn.src_reg;
 	int d = meta->insn.dst_reg;
 	int imm = meta->insn.imm;
 	short off = meta->insn.off;
+	int atomic_op = imm & ~BPF_FETCH;
+	bool fetch = imm & BPF_FETCH;
+	struct amdgcn_param32 tmp0_lo, tmp0_hi, tmp1_lo, tmp1_hi, vdst;
 
-	switch (code) {
-	case BPF_STX | BPF_ATOMIC | BPF_W:
-	case BPF_STX | BPF_ATOMIC | BPF_DW:
-		is_dw = BPF_SIZE(meta->insn.code) == BPF_DW;
-		atomic_op = imm & ~BPF_FETCH;
-		fetch = imm & BPF_FETCH;
-
-		/*
-		 * BPF atomic: *(dst_reg + off) op= src_reg
-		 * If BPF_FETCH: src_reg = old value
-		 * BPF_CMPXCHG: expect in r0, new in src_reg,
-		 *   old value returned in r0.
-		 *
-		 * global_atomic_* with glc=1 returns old value in vdst.
-		 * For non-FETCH ops use glc=0 (fire-and-forget).
-		 *
-		 * RDNA supports the 64-bit global atomic forms used here.
-		 */
-		/*
-		 * For CMPXCHG/FETCH: drain pending loads so addr/data
-		 * VGPRs are ready. For non-fetch ADD wave reduction,
-		 * addr was already waited for at map_lookup, and data
-		 * is from ALU - no waitcnt needed.
-		 */
-		if (imm == BPF_CMPXCHG || fetch)
-			knod_wait_vmcnt(priv, meta);
-
-		if (imm == BPF_CMPXCHG) {
-			/* cmpswap: data = {expect(r0), new(src)}.
-			 * AMD cmpswap data reg pair must be
-			 * consecutive:
-			 *   32-bit: {cmp, new} = 2 consecutive VGPRs
-			 *   64-bit: {cmp_lo, cmp_hi, new_lo, new_hi}
-			 * Copy r0 and src into TMP consecutive pair.
-			 */
-			struct amdgcn_param32 tmp0_lo, tmp0_hi,
-					      tmp1_lo, tmp1_hi;
-
-			knod_vset32(&tmp0_lo,
-				KNOD_AMDGPU_TMP_VREG0_LO);
-			knod_vset32(&tmp0_hi,
-				KNOD_AMDGPU_TMP_VREG0_HI);
-			knod_vset32(&tmp1_lo,
-				KNOD_AMDGPU_TMP_VREG1_LO);
-			knod_vset32(&tmp1_hi,
-				KNOD_AMDGPU_TMP_VREG1_HI);
-
-			if (!is_dw) {
-				/* TMP0_LO = r0 (expect),
-				 * TMP0_HI = src (new)
-				 */
-				knod_mov32(priv, meta,
-					       tmp0_lo,
-					       bpf_reg64[0].lo);
-				knod_mov32(priv, meta,
-					       tmp0_hi,
-					       bpf_reg64[s].lo);
-
-				emit_global_atomic_cmpswap(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					tmp0_lo, bpf_reg64[d].lo,
-					tmp0_lo, off, 1);
-				meta->amdgpu_insns++;
-				knod_wait_vmcnt(priv, meta);
-				/* Return old value in r0 */
-				knod_mov32(priv, meta,
-					       bpf_reg64[0].lo,
-					       tmp0_lo);
-			} else {
-				/* 64-bit:
-				 * {r0_lo, r0_hi, src_lo, src_hi}
-				 */
-				knod_mov32(priv, meta,
-					       tmp0_lo,
-					       bpf_reg64[0].lo);
-				knod_mov32(priv, meta,
-					       tmp0_hi,
-					       bpf_reg64[0].hi);
-				knod_mov32(priv, meta,
-					       tmp1_lo,
-					       bpf_reg64[s].lo);
-				knod_mov32(priv, meta,
-					       tmp1_hi,
-					       bpf_reg64[s].hi);
-
-				emit_global_atomic_cmpswap_x2(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					tmp0_lo, bpf_reg64[d].lo,
-					tmp0_lo, off, 1);
-				meta->amdgpu_insns++;
-				knod_wait_vmcnt(priv, meta);
-				knod_mov32(priv, meta,
-					       bpf_reg64[0].lo,
-					       tmp0_lo);
-				knod_mov32(priv, meta,
-					       bpf_reg64[0].hi,
-					       tmp0_hi);
-			}
-		} else if (!fetch && atomic_op == BPF_ADD) {
-			/* One atomic per lane.  Counting the lanes and
-			 * sending their total once needs them to be
-			 * adding the same thing to the same place, and
-			 * neither is known here: the amount is always a
-			 * register, and the address is whatever each
-			 * lane worked out.  It used to be folded anyway
-			 * and put the wave's total on one lane's
-			 * element.
-			 */
-			struct amdgcn_param32 v_tmp, v_tmp_hi;
-
-			knod_vset32(&v_tmp, KNOD_AMDGPU_TMP_VREG0_LO);
-			knod_vset32(&v_tmp_hi,
-				    KNOD_AMDGPU_TMP_VREG0_HI);
-
-			if (is_dw) {
-				/* The pair the x2 atomic adds is one
-				 * number, low half first.
-				 */
-				knod_emit(priv, meta, v_mov_b32_e32,
-					  v_tmp, bpf_reg64[s].lo);
-				knod_emit(priv, meta, v_mov_b32_e32,
-					  v_tmp_hi, bpf_reg64[s].hi);
-				knod_emit(priv, meta,
-					  global_atomic_add_x2, v_tmp,
-					  bpf_reg64[d].lo, v_tmp, off,
-					  0);
-			} else {
-				knod_emit(priv, meta, global_atomic_add,
-					  v_tmp, bpf_reg64[d].lo,
-					  bpf_reg64[s].lo, off, 0);
-			}
-		} else if (!is_dw) {
-			/* A word: the word's own atomic, which neither
-			 * touches the word after it nor wants the pair
-			 * aligned to eight.
-			 */
-			struct amdgcn_param32 vdst, data_p, zero;
-
-			if (fetch) {
-				vdst = bpf_reg64[s].lo;
-			} else {
-				knod_vset32(&vdst,
-					KNOD_AMDGPU_TMP_VREG0_LO);
-			}
-			data_p = bpf_reg64[s].lo;
-
-			switch (atomic_op) {
-			case BPF_ADD:
-				knod_emit(priv, meta, global_atomic_add,
-					  vdst, bpf_reg64[d].lo, data_p,
-					  off, fetch);
-				break;
-			case BPF_AND:
-				knod_emit(priv, meta, global_atomic_and,
-					  vdst, bpf_reg64[d].lo, data_p,
-					  off, fetch);
-				break;
-			case BPF_OR:
-				knod_emit(priv, meta, global_atomic_or,
-					  vdst, bpf_reg64[d].lo, data_p,
-					  off, fetch);
-				break;
-			case BPF_XOR:
-				knod_emit(priv, meta, global_atomic_xor,
-					  vdst, bpf_reg64[d].lo, data_p,
-					  off, fetch);
-				break;
-			default: /* BPF_XCHG */
-				knod_emit(priv, meta, global_atomic_swap,
-					  vdst, bpf_reg64[d].lo, data_p,
-					  off, fetch);
-				break;
-			}
-			knod_wait_vmcnt(priv, meta);
-			/* The old word, zero extended as a 32-bit
-			 * load's would be.
-			 */
-			if (fetch) {
-				knod_iset32(&zero, 0);
-				knod_mov32(priv, meta, bpf_reg64[s].hi,
-					   zero);
-			}
-		} else {
-			/* 64-bit: AND, OR, XOR, XCHG, or fetch ops */
-			struct amdgcn_param32 vdst, data_p;
-
-			if (fetch) {
-				vdst = bpf_reg64[s].lo;
-			} else {
-				knod_vset32(&vdst,
-					KNOD_AMDGPU_TMP_VREG0_LO);
-			}
-			data_p = bpf_reg64[s].lo;
-
-			switch (atomic_op) {
-			case BPF_ADD:
-				emit_global_atomic_add_x2(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					vdst, bpf_reg64[d].lo,
-					data_p, off, fetch);
-				break;
-			case BPF_AND:
-				emit_global_atomic_and_x2(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					vdst, bpf_reg64[d].lo,
-					data_p, off, fetch);
-				break;
-			case BPF_OR:
-				emit_global_atomic_or_x2(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					vdst, bpf_reg64[d].lo,
-					data_p, off, fetch);
-				break;
-			case BPF_XOR:
-				emit_global_atomic_xor_x2(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					vdst, bpf_reg64[d].lo,
-					data_p, off, fetch);
-				break;
-			default: /* BPF_XCHG */
-				emit_global_atomic_swap_x2(
-					priv->isa_version,
-					&meta->amdgpu_insn[meta->amdgpu_insns],
-					vdst, bpf_reg64[d].lo,
-					data_p, off, fetch);
-				break;
-			}
-			meta->amdgpu_insns++;
-			/* Always wait for atomic completion */
-			knod_wait_vmcnt(priv, meta);
-		}
-		break;
-	default:
+	if (BPF_SIZE(code) != BPF_W && !is_dw)
 		return -EOPNOTSUPP;
+
+	knod_vset32(&tmp0_lo, KNOD_AMDGPU_TMP_VREG0_LO);
+	knod_vset32(&tmp0_hi, KNOD_AMDGPU_TMP_VREG0_HI);
+	knod_vset32(&tmp1_lo, KNOD_AMDGPU_TMP_VREG1_LO);
+	knod_vset32(&tmp1_hi, KNOD_AMDGPU_TMP_VREG1_HI);
+
+	/* What fetches waits for the address and data to be ready. */
+	if (imm == BPF_CMPXCHG || fetch)
+		knod_wait_vmcnt(priv, meta);
+
+	if (imm == BPF_CMPXCHG) {
+		/* cmpswap's data is {expect, new} in consecutive registers:
+		 * {r0, src} for a word, {r0 lo, r0 hi, src lo, src hi} for a
+		 * double word.
+		 */
+		knod_mov32(priv, meta, tmp0_lo, bpf_reg64[0].lo);
+		if (is_dw) {
+			knod_mov32(priv, meta, tmp0_hi, bpf_reg64[0].hi);
+			knod_mov32(priv, meta, tmp1_lo, bpf_reg64[s].lo);
+			knod_mov32(priv, meta, tmp1_hi, bpf_reg64[s].hi);
+			knod_emit(priv, meta, global_atomic_cmpswap_x2, tmp0_lo,
+				  bpf_reg64[d].lo, tmp0_lo, off, 1);
+		} else {
+			knod_mov32(priv, meta, tmp0_hi, bpf_reg64[s].lo);
+			knod_emit(priv, meta, global_atomic_cmpswap, tmp0_lo,
+				  bpf_reg64[d].lo, tmp0_lo, off, 1);
+		}
+		knod_wait_vmcnt(priv, meta);
+		knod_mov32(priv, meta, bpf_reg64[0].lo, tmp0_lo);
+		if (is_dw)
+			knod_mov32(priv, meta, bpf_reg64[0].hi, tmp0_hi);
+		return 0;
+	}
+
+	if (!fetch && atomic_op == BPF_ADD) {
+		/* One atomic per lane.  Counting the lanes and sending their
+		 * total once needs them adding the same thing to the same place,
+		 * and neither is known here.  The pair the x2 add takes is one
+		 * number, low half first.
+		 */
+		if (is_dw) {
+			knod_emit(priv, meta, v_mov_b32_e32, tmp0_lo,
+				  bpf_reg64[s].lo);
+			knod_emit(priv, meta, v_mov_b32_e32, tmp0_hi,
+				  bpf_reg64[s].hi);
+			knod_emit(priv, meta, global_atomic_add_x2, tmp0_lo,
+				  bpf_reg64[d].lo, tmp0_lo, off, 0);
+		} else {
+			knod_emit(priv, meta, global_atomic_add, tmp0_lo,
+				  bpf_reg64[d].lo, bpf_reg64[s].lo, off, 0);
+		}
+		return 0;
+	}
+
+	/* A word takes the word's own atomic, which neither touches the word
+	 * after it nor wants the pair aligned to eight.
+	 */
+	vdst = fetch ? bpf_reg64[s].lo : tmp0_lo;
+	knod_emit_op(priv, meta, knod_bpf_atomic_fn(atomic_op, is_dw), vdst,
+		     bpf_reg64[d].lo, bpf_reg64[s].lo, off, fetch);
+	knod_wait_vmcnt(priv, meta);
+	/* The old word, zero extended as a 32-bit load's would be. */
+	if (fetch && !is_dw) {
+		knod_iset32(&tmp1_lo, 0);
+		knod_mov32(priv, meta, bpf_reg64[s].hi, tmp1_lo);
 	}
 	return 0;
 }
@@ -2640,144 +2305,40 @@ static int knod_bpf_jit_atomic(struct knod_bpf_priv *priv,
 static int knod_bpf_jit_st(struct knod_bpf_priv *priv,
 			   struct knod_insn_meta *meta, u8 code)
 {
-	struct amdgcn_param32 p32[2];
-	short stack_off;
+	knod_store_fn store = knod_store_ops[BPF_SIZE(code) >> 3];
+	int bytes = bpf_size_to_bytes(BPF_SIZE(code));
 	int d = meta->insn.dst_reg;
 	int imm = meta->insn.imm;
 	short off = meta->insn.off;
+	struct amdgcn_param32 v;
+	short stack_off;
 
-	switch (code) {
-	case BPF_ST | BPF_MEM | BPF_B:
-		knod_iset32(&p32[0], imm);
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_iset64(&p64[0], imm);
-			knod_bpf_store_cache_size(priv, meta,
-					&p64[0],
-					&stack[0],
-					sizeof(u8),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_byte, p32[0],
-				  bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_byte, p32[0],
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_byte, p32[0],
-				  bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_iset64(&p64[0], imm);
-			knod_emit(priv, meta, global_store_byte,
-				  p64[0].lo,
-				  bpf_reg64[d].lo, off);
-		} else {
-			return -EOPNOTSUPP;
-		}
+	if (BPF_MODE(code) != BPF_MEM)
+		return -EOPNOTSUPP;
+
+	knod_iset32(&v, imm);
+	knod_iset64(&p64[0], imm);
+	switch (meta->ptr.type) {
+	case PTR_TO_STACK:
+		stack_off = meta->dreg.stack_off + off;
+		knod_bpf_store_cache_size(priv, meta, &p64[0], &stack[0], bytes,
+					  512 + stack_off);
 		break;
-	case BPF_ST | BPF_MEM | BPF_H:
-		knod_iset32(&p32[0], imm);
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_iset64(&p64[0], imm);
-			knod_bpf_store_cache_size(priv, meta,
-					&p64[0],
-					&stack[0],
-					sizeof(u16),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_short,
-				  p32[0], bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_short,
-				  p32[0], bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_short,
-				  p32[0], bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_iset64(&p64[0], imm);
-			if (priv->isa_version >= 10 &&
-			    priv->isa_version <= 12) {
-				knod_bpf_store_packet_imm(priv, meta,
-					p64[0], bpf_reg64[d], off, 2);
-			} else {
-				knod_emit(priv, meta,
-					  global_store_short, p64[0].lo,
-					  bpf_reg64[d].lo, off);
-			}
-		} else {
-			return -EOPNOTSUPP;
-		}
+	case PTR_TO_CTX:
+		knod_emit_op(priv, meta, store, v, bpf_reg64[d].lo, off * 2);
 		break;
-	case BPF_ST | BPF_MEM | BPF_W:
-		knod_iset32(&p32[0], imm);
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_iset64(&p64[0], imm);
-			knod_bpf_store_cache_size(priv, meta,
-					&p64[0],
-					&stack[0],
-					sizeof(u32),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_dword,
-				  p32[0], bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_dword,
-				  p32[0], bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_dword,
-				  p32[0], bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_iset64(&p64[0], imm);
-			if (priv->isa_version >= 10 &&
-			    priv->isa_version <= 12) {
-				knod_bpf_store_packet_imm(priv, meta,
-					p64[0], bpf_reg64[d], off, 4);
-			} else {
-				knod_emit(priv, meta,
-					  global_store_dword, p64[0].lo,
-					  bpf_reg64[d].lo, off);
-			}
-		} else {
-			return -EOPNOTSUPP;
-		}
+	case PTR_TO_MAP_VALUE:
+	case PTR_TO_MAP_KEY:
+		knod_emit_op(priv, meta, store, v, bpf_reg64[d].lo, off);
 		break;
-	case BPF_ST | BPF_MEM | BPF_DW:
-		knod_iset32(&p32[0], imm);
-		if (meta->ptr.type == PTR_TO_STACK) {
-			stack_off = meta->dreg.stack_off + off;
-			knod_iset64(&p64[0], imm);
-			knod_bpf_store_cache_size(priv, meta,
-					&p64[0],
-					&stack[0],
-					sizeof(u64),
-					512 + stack_off);
-		} else if (meta->ptr.type == PTR_TO_CTX) {
-			knod_emit(priv, meta, global_store_dwordx2,
-				  p32[0], bpf_reg64[d].lo, off * 2);
-		} else if (meta->ptr.type == PTR_TO_MAP_VALUE) {
-			knod_emit(priv, meta, global_store_dwordx2,
-				  p32[0], bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_MAP_KEY) {
-			knod_emit(priv, meta, global_store_dwordx2,
-				  p32[0], bpf_reg64[d].lo, off);
-		} else if (meta->ptr.type == PTR_TO_PACKET) {
-			knod_iset64(&p64[0], imm);
-			if (priv->isa_version >= 10 &&
-			    priv->isa_version <= 12) {
-				knod_bpf_store_packet_imm(priv, meta,
-					p64[0], bpf_reg64[d], off, 8);
-			} else {
-				knod_emit(priv, meta,
-					  global_store_dwordx2,
-					  p64[0].lo,
-					  bpf_reg64[d].lo, off);
-			}
-			knod_iset32(&p32[0], imm);
-		} else {
-			return -EOPNOTSUPP;
-		}
+	case PTR_TO_PACKET:
+		if (bytes > 1 && priv->isa_version >= 10 &&
+		    priv->isa_version <= 12)
+			knod_bpf_store_packet_imm(priv, meta, p64[0],
+						  bpf_reg64[d], off, bytes);
+		else
+			knod_emit_op(priv, meta, store, p64[0].lo,
+				     bpf_reg64[d].lo, off);
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -2942,14 +2503,9 @@ static int knod_bpf_jit_cond(struct knod_bpf_priv *priv,
 		knod_vset64(&src, KNOD_BPF_VREG(s));
 	}
 	if (is64)
-		knod_jmp_cmp[op].c64(priv->isa_version,
-				     &meta->amdgpu_insn[meta->amdgpu_insns],
-				     dst, src);
+		knod_emit_op(priv, meta, knod_jmp_cmp[op].c64, dst, src);
 	else
-		knod_jmp_cmp[op].c32(priv->isa_version,
-				     &meta->amdgpu_insn[meta->amdgpu_insns],
-				     dst.lo, src.lo);
-	meta->amdgpu_insns++;
+		knod_emit_op(priv, meta, knod_jmp_cmp[op].c32, dst.lo, src.lo);
 	knod_bpf_emit_branch_tail(priv, meta, knod_prog, off);
 	return 0;
 }
@@ -3059,7 +2615,6 @@ static int knod_bpf_jit_jmp(struct knod_bpf_priv *priv,
 		return knod_bpf_jit_cond(priv, knod_prog, meta, code);
 	}
 }
-
 
 int knod_bpf_jit(struct knod_dev *knodev,
 		 struct knod_prog *knod_prog)
