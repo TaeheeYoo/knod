@@ -355,16 +355,6 @@ static void knod_and32(struct knod_bpf_priv *priv,
 	knod_emit(priv, meta, v_and_b32_e32, dst, src0, src1);
 }
 
-static void knod_and64(struct knod_bpf_priv *priv,
-		      struct knod_insn_meta *meta,
-		      struct amdgcn_param64 dst,
-		      struct amdgcn_param64 src0,
-		      struct amdgcn_param64 src1)
-{
-	knod_and32(priv, meta, dst.lo, src0.lo, src1.lo);
-	knod_and32(priv, meta, dst.hi, src0.hi, src1.hi);
-}
-
 static void knod_or32(struct knod_bpf_priv *priv,
 		      struct knod_insn_meta *meta,
 		      struct amdgcn_param32 dst,
