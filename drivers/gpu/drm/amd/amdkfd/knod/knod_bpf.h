@@ -583,18 +583,22 @@ static inline bool is_mbpf_store(const struct knod_insn_meta *meta)
 
 
 
+/* Of either jump class: BPF_JMP32 | BPF_JA (gotol) is a jump as BPF_JA is. */
 static inline bool is_mbpf_cond_jump(const struct knod_insn_meta *meta)
 {
 	u8 op;
 
-	if (is_mbpf_jmp32(meta))
-		return true;
-
-	if (!is_mbpf_jmp64(meta))
+	if (!is_mbpf_jmp(meta))
 		return false;
 
 	op = mbpf_op(meta);
 	return op != BPF_JA && op != BPF_EXIT && op != BPF_CALL;
+}
+
+static inline bool is_mbpf_may_goto(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_JMP | BPF_JCOND) &&
+	       insn->src_reg == BPF_MAY_GOTO;
 }
 
 /* A helper, by number: not a BPF-to-BPF call, whose imm is an offset, nor a

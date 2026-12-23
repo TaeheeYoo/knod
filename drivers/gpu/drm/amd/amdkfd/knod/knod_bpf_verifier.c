@@ -1317,6 +1317,26 @@ static int knod_prog_prepare(struct knod_bpf_priv *priv,
 {
 	unsigned int i;
 
+	/* An indirect jump (gotox) has no target to lay the blocks out by,
+	 * and the unwind goto is taken on a way out of a function that is not
+	 * followed.  may_goto is dropped in knod_bpf_drop_dead_insns().
+	 */
+	for (i = 0; i < cnt; i++) {
+		if (prog[i].code == (BPF_JMP | BPF_JA | BPF_X)) {
+			pr_warn("knod_bpf: bpf#%u: an indirect jump is not supported\n",
+				i);
+			return -EOPNOTSUPP;
+		}
+		if ((BPF_CLASS(prog[i].code) == BPF_JMP ||
+		     BPF_CLASS(prog[i].code) == BPF_JMP32) &&
+		    BPF_OP(prog[i].code) == BPF_JCOND &&
+		    !is_mbpf_may_goto(&prog[i])) {
+			pr_warn("knod_bpf: bpf#%u: conditional pseudo jump %u is not supported\n",
+				i, prog[i].src_reg);
+			return -EOPNOTSUPP;
+		}
+	}
+
 	knod_vset64(&r64[0], KNOD_AMDGPU_TMP_VREG0_LO);
 	knod_vset64(&r64[1], KNOD_AMDGPU_TMP_VREG1_LO);
 	knod_vset64(&r64[2], KNOD_AMDGPU_TMP_VREG2_LO);

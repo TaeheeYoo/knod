@@ -388,7 +388,7 @@ static bool knod_meta_is_terminator(const struct knod_insn_meta *meta)
 }
 
 /* Target instruction index of a conditional jump or BPF_JA. */
-static short knod_meta_jump_target_idx(const struct knod_insn_meta *meta)
+static int knod_meta_jump_target_idx(const struct knod_insn_meta *meta)
 {
 	if (meta->insn.code == (BPF_JMP32 | BPF_JA | BPF_K))
 		return meta->bpf_insn_idx + meta->insn.imm + 1;
@@ -427,7 +427,7 @@ static int knod_bpf_build_bbs(struct knod_prog *knod_prog, struct knod_bb *bbs)
 	struct knod_insn_meta *meta, *tgt;
 	struct knod_bb *cur = NULL;
 	int n_bbs = 0;
-	short tgt_idx;
+	int tgt_idx;
 
 	/* Pass A: mark every jump target as a leader. */
 	list_for_each_entry(meta, &knod_prog->insns, l)
@@ -863,7 +863,7 @@ static int knod_bpf_reorder_rpo(struct knod_prog *knod_prog,
 static int knod_bpf_classify_linear(struct knod_prog *knod_prog)
 {
 	struct knod_insn_meta *meta, *target;
-	short ti;
+	int ti;
 
 	list_for_each_entry(meta, &knod_prog->insns, l) {
 		if (is_mbpf_cond_jump(meta)) {
@@ -1096,6 +1096,13 @@ int knod_bpf_drop_dead_insns(struct knod_prog *knod_prog,
 {
 	struct knod_insn_meta *meta, *tmp, *tgt;
 	int off;
+
+	/* may_goto jumps once its loop budget runs out.  With no loop, each
+	 * runs at most once a packet and the budget never does: it is a no-op.
+	 */
+	list_for_each_entry(meta, &knod_prog->insns, l)
+		if (is_mbpf_may_goto(&meta->insn))
+			meta->flags |= FLAG_INSN_SKIP_NOOP;
 
 	list_for_each_entry(meta, &knod_prog->insns, l) {
 		if (meta->flags & FLAG_INSN_SKIP_MASK)
