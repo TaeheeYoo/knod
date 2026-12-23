@@ -202,7 +202,7 @@ static inline unsigned int knod_bpf_lds_vreg(const struct knod_bpf_priv *priv,
 #define KNOD_AMDGPU_PARAM_SREG_LO	KNOD_BLOB_PRO_PARAM_SREG
 #define KNOD_AMDGPU_PARAM_SREG_HI	(KNOD_BLOB_PRO_PARAM_SREG + 1)
 
-/* Structurized CFG: EXEC mask save/restore SGPRs.
+/* Thread frontiers: the SGPRs the lanes out of EXEC are kept in.
  * done_mask tracks lanes that have reached BPF_EXIT.
  * exec_save pairs store EXEC at branch points for restore at merge points.
  *
@@ -253,22 +253,29 @@ struct knod_live {
 };
 
 /*
- * --- Basic-block CFG analysis (foundation for block reordering) ---
+ * --- Branches: thread frontiers ---
  *
- * The emitter is a linear SIMT machine: instructions run in list order under
- * an EXEC mask.  A *forward* jump is realized by masking off the jumping
- * lanes and restoring them at the merge point.  A *backward* jump has no such
- * realization unless it is a loop (real GPU branch + EXEC convergence, not yet
+ * A wave's lanes share one PC, so a branch cannot send them different ways.
+ * The JIT runs a program as thread frontiers do (Diamos et al., "SIMD
+ * Re-Convergence At Thread Frontiers", MICRO 2011): the blocks are laid out
+ * in an order where every edge goes forward, every lane passes every block
+ * in that order under EXEC, a branch takes the lanes that jump out of EXEC,
+ * and the block they jump to puts them back.  The CFG is not rewritten into
+ * structured regions, as LLVM's StructurizeCFG would, and no stack of
+ * reconvergence points is kept: the layout's order is the priority.  Unlike
+ * the paper, a block with no lane on is not skipped (see
+ * knod_bpf_emit_branch_tail()).  A *backward* jump has no such lowering
+ * unless it is a loop (a real GPU branch and EXEC convergence, not yet
  * implemented).
  *
  * LLVM tail-sharing and block placement routinely emit jumps that are
  * backward in BPF byte order but are NOT loops - e.g. a UDP bounds check that
- * jumps back to a shared XDP_PASS tail.  Classifying those as "exit" (the
- * jmp_off < 0 heuristic in knod_bpf_analyze_cfg) silently miscompiles them:
- * the jumping lanes exit carrying whatever R0 happened to hold instead of
+ * jumps back to a shared XDP_PASS tail.  Classifying those as exits by their
+ * negative offset, as the JIT once did, silently miscompiles them: the
+ * jumping lanes exit carrying whatever R0 happened to hold instead of
  * flowing to the real target.
  *
- * The fix is to classify by control-flow, not byte order:
+ * So the order is found from the control flow, not the byte order:
  *   1. partition the instruction stream into basic blocks,
  *   2. build the control-flow graph (successor edges),
  *   3. DFS for a reverse-postorder (RPO) and detect back-edges,

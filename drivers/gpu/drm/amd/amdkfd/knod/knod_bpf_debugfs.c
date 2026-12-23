@@ -289,7 +289,7 @@ static int bpf_cfg_show(struct seq_file *m, void *v)
 	if (!priv || !priv->knod_prog)
 		return 0;
 
-	seq_puts(m, "===[STRUCTURIZED CFG]===\n");
+	seq_puts(m, "===[THREAD FRONTIERS]===\n");
 	seq_printf(m, "exec_save_pairs_used: %u\n",
 		   priv->knod_prog->exec_save_pairs_used);
 	seq_printf(m, "done_mask: s[%d:%d]\n",

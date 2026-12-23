@@ -1432,19 +1432,7 @@ static void __knod_bpf_store_cache_size(struct knod_bpf_priv *priv,
 	}
 }
 
-/*
- * knod_bpf_emit_branch_tail - Emit EXEC mask manipulation after v_cmp for
- * structurized per-lane branching. Replaces the old s_cbranch_vccnz/vccz.
- *
- * For FORWARD_SKIP:
- *   Save jumping lanes -> narrow EXEC -> s_cbranch_execz
- *   (skip if no active lanes)
- *
- * For DIRECT_EXIT:
- *   Compute exit lanes -> update done_mask -> remove from EXEC (no branch)
- *
- * Emits the required EXEC mask manipulation in-place.
- */
+/* The exiting lanes' r0, from the r0 = constant; exit the jump goes to. */
 static void knod_bpf_emit_direct_exit_retval(struct knod_bpf_priv *priv,
 					     struct knod_insn_meta *emit_meta,
 					     struct knod_insn_meta *target)
@@ -1482,6 +1470,17 @@ static void knod_bpf_emit_direct_exit_retval(struct knod_bpf_priv *priv,
 	}
 }
 
+/*
+ * knod_bpf_emit_branch_tail - the EXEC work after a conditional jump's
+ * compare, which left the jumping lanes in VCC.
+ *
+ * FORWARD_SKIP: the jumping lanes into the branch's pair and out of EXEC;
+ * its merge point puts them back.  No branch over the blocks between: the
+ * layout's scopes cross, so a skip to one merge point would pass another's.
+ *
+ * DIRECT_EXIT: the exiting lanes get the target's return value and go to
+ * done_mask; the rest go on.
+ */
 static void knod_bpf_emit_branch_tail(struct knod_bpf_priv *priv,
 				      struct knod_insn_meta *meta,
 				      struct knod_prog *knod_prog,
@@ -2358,8 +2357,8 @@ static int knod_bpf_jit_ja(struct knod_bpf_priv *priv,
 				  AMDGCN_SREG_EXEC_LO,
 				  AMDGCN_SREG_INTEGER_0);
 		} else if (meta->branch_type == KNOD_BR_FORWARD_GOTO) {
-			/* Structurized: save all active lanes, clear
-			 * EXEC.  Lanes resume at merge_point (target).
+			/* Every lane jumps: saved, and out of EXEC until
+			 * the merge point (the target).
 			 */
 			knod_emit(priv, meta, s_mov_b64,
 				  meta->exec_save_sreg,
@@ -2568,13 +2567,11 @@ static int knod_bpf_jit_exit(struct knod_bpf_priv *priv,
 	switch (code) {
 	case BPF_JMP32 | BPF_EXIT:
 	case BPF_JMP | BPF_EXIT:
-		/* Structurized CFG: BPF_EXIT is NOT a terminator.
-		 * Mark all active lanes as done and clear EXEC.
-		 * Actual exit handling (retval store,
-		 * PASS block, s_endpgm) is in the unified
-		 * fallthrough EXIT at the end of the stream.
-		 * This follows the LLVM StructurizeCFG model where
-		 * all lanes must reach the single exit point.
+		/* BPF_EXIT does not end the code: the lanes go to
+		 * done_mask and out of EXEC, and the blocks after run on
+		 * without them.  The epilogue at the end of the stream
+		 * stores the return value and ends the wave, for every
+		 * lane at once.
 		 */
 		knod_emit(priv, meta, s_or_b64,
 			  knod_prog->done_mask_sreg,
@@ -2740,7 +2737,7 @@ int knod_bpf_jit(struct knod_dev *knodev,
 		 */
 		memset(meta->callee, 0, sizeof(meta->callee));
 
-		/* Structurized CFG: restore EXEC at merge points */
+		/* A merge point: the lanes that jumped here, back in EXEC. */
 		if (meta->is_merge_point) {
 			struct knod_insn_meta *br;
 

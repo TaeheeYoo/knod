@@ -333,8 +333,8 @@ KNOD_EMIT_STORE(global_store_dwordx2)
 
 KNOD_EMIT_S16(s_branch, SOPP)
 
-/* Structurized CFG wrapper functions.
- * Use raw SGPR indices; EXEC=126, VCC=106, integer_0=128.
+/* The scalar instructions branches are made of: EXEC, VCC and the saved
+ * masks by raw SGPR index; EXEC=126, VCC=106, integer_0=128.
  */
 
 KNOD_EMIT_U8_2(s_and_saveexec_b64, SOP1)

@@ -1031,14 +1031,16 @@ static int knod_bpf_alloc_exec_sregs(struct knod_prog *knod_prog)
 }
 
 /*
- * knod_bpf_analyze_cfg - Classify branches and allocate SGPRs for
- * structurized CFG.
+ * knod_bpf_analyze_cfg - Lay the blocks out and classify the branches, for
+ * thread frontiers.
  *
- * Runs before instruction emission. For each conditional branch:
- *   - Backward jump or jump to EXIT -> DIRECT_EXIT (no SGPR needed)
- *   - Forward jump to non-EXIT -> FORWARD_SKIP, allocate SGPR pair
+ * Runs before instruction emission.  After the reorder every jump goes
+ * forward: a conditional one is FORWARD_SKIP and a JA FORWARD_GOTO, each
+ * given an SGPR pair for its jumping lanes, or DIRECT_EXIT when it goes to
+ * r0 = constant; exit.
  *
- * The "save jumping lanes" pattern handles crossing scopes correctly:
+ * Saving only the jumping lanes handles crossing scopes: a merge point puts
+ * back the pairs of the branches that go to it, and no others.
  *   branch: s_and_b64 s[n], exec, vcc; s_andn2_b64 exec, exec, vcc
  *   merge:  s_or_b64 exec, exec, s[n]
  *

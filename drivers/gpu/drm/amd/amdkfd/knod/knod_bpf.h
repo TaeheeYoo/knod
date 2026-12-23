@@ -207,7 +207,7 @@ struct knod_bpf_reg_state {
 	bool var_off;
 };
 
-/* Structurized CFG branch types */
+/* How a branch is lowered, by where it goes in the layout. */
 enum knod_branch_type {
 	KNOD_BR_NONE = 0,	/* not a branch */
 	/* backward jump to exit: inline retval + done_mask update */
@@ -288,7 +288,7 @@ struct knod_insn_meta {
 		struct {
 			struct knod_insn_meta *jmp_dst;
 			bool jump_neg_op;
-			/* structurized CFG */
+			/* how the branch is lowered */
 			enum knod_branch_type branch_type;
 			/* SGPR index for s_and_saveexec_b64 */
 			u8 exec_save_sreg;
@@ -453,7 +453,7 @@ struct knod_prog {
 	unsigned int n_insns;
 	int insn_idx;
 
-	/* Structurized CFG state.  The three below are the same on every
+	/* Thread frontiers' state.  The three below are the same on every
 	 * generation and never move; they are kept per program so the cfg
 	 * view can print them next to what used them.
 	 */
