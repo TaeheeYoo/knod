@@ -278,24 +278,21 @@ struct knod_insn_meta {
 	u32 amdgpu_insn_idx;
 	u32 amdgpu_insns;
 
-	union {
-		/* pointer ops (ld/st/xadd) */
-		struct {
-			struct bpf_reg_state ptr;
-			bool ptr_not_const;
-		};
-		/* jump */
-		struct {
-			struct knod_insn_meta *jmp_dst;
-			bool jump_neg_op;
-			/* how the branch is lowered */
-			enum knod_branch_type branch_type;
-			/* SGPR index for s_and_saveexec_b64 */
-			u8 exec_save_sreg;
-			/* where EXEC is restored */
-			struct knod_insn_meta *merge_point;
-		};
-	};
+	/* pointer ops (ld/st/xadd) */
+	struct bpf_reg_state ptr;
+	bool ptr_not_const;
+	/* jump.  Not in a union with the pointer state: the CFG passes read
+	 * branch_type and merge_point off every meta, and on a load or store
+	 * they would read the pointer's bytes.
+	 */
+	struct knod_insn_meta *jmp_dst;
+	bool jump_neg_op;
+	/* how the branch is lowered */
+	enum knod_branch_type branch_type;
+	/* SGPR index for s_and_saveexec_b64 */
+	u8 exec_save_sreg;
+	/* where EXEC is restored */
+	struct knod_insn_meta *merge_point;
 
 	struct knod_bpf_reg_state sreg;
 	struct knod_bpf_reg_state dreg;
