@@ -651,6 +651,11 @@ struct knod_persist_probe_cfg {
 };
 int knod_persist_probe(struct seq_file *s, struct knod *knod,
 		       const struct knod_persist_probe_cfg *c);
+/* kfd_knod_debugfs.c */
+void knod_ctx_debugfs_init(struct knod *knod, struct drm_minor *minor);
+void knod_ctx_debugfs_exit(struct knod *knod);
+void knod_gda_debugfs_init(struct knod *knod, struct knod_gda *g);
+void knod_gda_debugfs_exit(struct knod *knod, struct knod_gda *g);
 int knod_kernel_install(struct knod *knod, const void *code, u32 size);
 void knod_hdp_flush(struct knod *knod);
 void knod_accel_xdp_register(struct knod_accel_xdp_ops *xdp_ops);
