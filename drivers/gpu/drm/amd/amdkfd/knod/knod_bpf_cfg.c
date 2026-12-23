@@ -772,7 +772,7 @@ static struct knod_bb *knod_bb_fall_succ(struct knod_bb *bb)
  * Reorder the instruction list into reverse-postorder so every control-flow
  * edge points forward, and splice in a synthetic BPF_JA wherever a block's
  * not-taken successor no longer follows it in list order.  After this the
- * emitter's forward-only machinery (FORWARD_SKIP / FORWARD_GOTO) handles the
+ * emitter's forward-only machinery (KNOD_BR_SOME / KNOD_BR_ALL) handles the
  * whole program - including the backward-in-byte-order, non-loop jumps that
  * the old jmp_off < 0 heuristic miscompiled.
  *
@@ -856,9 +856,8 @@ static int knod_bpf_reorder_rpo(struct knod_prog *knod_prog,
 
 /*
  * Classify branches by linear position after the RPO reorder.  Every edge is
- * now forward, so a conditional jump is FORWARD_SKIP (or DIRECT_EXIT when it
- * targets the exit), and every BPF_JA - real or synthetic - is FORWARD_GOTO
- * (or DIRECT_EXIT).
+ * now forward, so a conditional jump is SOME (or EXIT when it targets the
+ * exit), and every BPF_JA - real or synthetic - is ALL (or EXIT).
  */
 static int knod_bpf_classify_linear(struct knod_prog *knod_prog)
 {
@@ -896,13 +895,13 @@ static int knod_bpf_classify_linear(struct knod_prog *knod_prog)
 				meta->linear_idx, target->linear_idx);
 
 		if (knod_bpf_is_direct_exit_target(knod_prog, target)) {
-			meta->branch_type = KNOD_BR_DIRECT_EXIT;
+			meta->branch_type = KNOD_BR_EXIT;
 			meta->merge_point = target;
 			continue;
 		}
 
 		meta->branch_type = is_mbpf_cond_jump(meta) ?
-			KNOD_BR_FORWARD_SKIP : KNOD_BR_FORWARD_GOTO;
+			KNOD_BR_SOME : KNOD_BR_ALL;
 		meta->merge_point = target;
 		target->is_merge_point = true;
 	}
@@ -1005,8 +1004,8 @@ static int knod_bpf_alloc_exec_sregs(struct knod_prog *knod_prog)
 			}
 		}
 
-		if (meta->branch_type != KNOD_BR_FORWARD_SKIP &&
-		    meta->branch_type != KNOD_BR_FORWARD_GOTO)
+		if (meta->branch_type != KNOD_BR_SOME &&
+		    meta->branch_type != KNOD_BR_ALL)
 			continue;
 
 		if (free_top == 0) {
@@ -1035,9 +1034,8 @@ static int knod_bpf_alloc_exec_sregs(struct knod_prog *knod_prog)
  * thread frontiers.
  *
  * Runs before instruction emission.  After the reorder every jump goes
- * forward: a conditional one is FORWARD_SKIP and a JA FORWARD_GOTO, each
- * given an SGPR pair for its jumping lanes, or DIRECT_EXIT when it goes to
- * r0 = constant; exit.
+ * forward: a conditional one is SOME and a JA ALL, each given an SGPR pair
+ * for its jumping lanes, or EXIT when it goes to r0 = constant; exit.
  *
  * Saving only the jumping lanes handles crossing scopes: a merge point puts
  * back the pairs of the branches that go to it, and no others.

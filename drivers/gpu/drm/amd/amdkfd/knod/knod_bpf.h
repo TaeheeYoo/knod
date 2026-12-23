@@ -210,10 +210,10 @@ struct knod_bpf_reg_state {
 /* How a branch is lowered, by where it goes in the layout. */
 enum knod_branch_type {
 	KNOD_BR_NONE = 0,	/* not a branch */
-	/* backward jump to exit: inline retval + done_mask update */
-	KNOD_BR_DIRECT_EXIT,
-	KNOD_BR_FORWARD_SKIP,	/* forward jump: skip region via EXEC mask */
-	KNOD_BR_FORWARD_GOTO,	/* forward jump crossing other branch scopes */
+	/* to r0 = constant; exit: the lanes take the value and are done */
+	KNOD_BR_EXIT,
+	KNOD_BR_SOME,	/* conditional: the lanes it is true for jump */
+	KNOD_BR_ALL,	/* BPF_JA: every live lane jumps */
 };
 
 enum knod_minmax {

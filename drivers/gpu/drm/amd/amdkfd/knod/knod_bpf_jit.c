@@ -1474,11 +1474,11 @@ static void knod_bpf_emit_direct_exit_retval(struct knod_bpf_priv *priv,
  * knod_bpf_emit_branch_tail - the EXEC work after a conditional jump's
  * compare, which left the jumping lanes in VCC.
  *
- * FORWARD_SKIP: the jumping lanes into the branch's pair and out of EXEC;
- * its merge point puts them back.  No branch over the blocks between: the
- * layout's scopes cross, so a skip to one merge point would pass another's.
+ * SOME: the jumping lanes into the branch's pair and out of EXEC; its merge
+ * point puts them back.  No branch over the blocks between: the layout's
+ * scopes cross, so a skip to one merge point would pass another's.
  *
- * DIRECT_EXIT: the exiting lanes get the target's return value and go to
+ * EXIT: the exiting lanes get the target's return value and go to
  * done_mask; the rest go on.
  */
 static void knod_bpf_emit_branch_tail(struct knod_bpf_priv *priv,
@@ -1487,7 +1487,7 @@ static void knod_bpf_emit_branch_tail(struct knod_bpf_priv *priv,
 				      short off)
 {
 	switch (meta->branch_type) {
-	case KNOD_BR_FORWARD_SKIP:
+	case KNOD_BR_SOME:
 		if (meta->jump_neg_op) {
 			/* JNE: VCC=0 -> jump, VCC=1 -> fall-through.
 			 * Save jump lanes (VCC=0): s[n] = exec & ~vcc
@@ -1528,7 +1528,7 @@ static void knod_bpf_emit_branch_tail(struct knod_bpf_priv *priv,
 		 */
 		break;
 
-	case KNOD_BR_DIRECT_EXIT:
+	case KNOD_BR_EXIT:
 		if (meta->jump_neg_op) {
 			/* JNE: VCC=0 -> exit. exit_lanes = exec & ~vcc */
 			knod_emit(priv, meta, s_andn2_b64,
@@ -2342,7 +2342,7 @@ static int knod_bpf_jit_ja(struct knod_bpf_priv *priv,
 	switch (code) {
 	case BPF_JMP32 | BPF_JA | BPF_K:
 	case BPF_JMP | BPF_JA | BPF_K:
-		if (meta->branch_type == KNOD_BR_DIRECT_EXIT) {
+		if (meta->branch_type == KNOD_BR_EXIT) {
 			knod_bpf_emit_direct_exit_retval(priv, meta,
 					meta->merge_point);
 
@@ -2356,7 +2356,7 @@ static int knod_bpf_jit_ja(struct knod_bpf_priv *priv,
 			knod_emit(priv, meta, s_mov_b64,
 				  AMDGCN_SREG_EXEC_LO,
 				  AMDGCN_SREG_INTEGER_0);
-		} else if (meta->branch_type == KNOD_BR_FORWARD_GOTO) {
+		} else if (meta->branch_type == KNOD_BR_ALL) {
 			/* Every lane jumps: saved, and out of EXEC until
 			 * the merge point (the target).
 			 */
@@ -2367,8 +2367,8 @@ static int knod_bpf_jit_ja(struct knod_bpf_priv *priv,
 				  AMDGCN_SREG_EXEC_LO,
 				  AMDGCN_SREG_INTEGER_0);
 		} else {
-			/* Reorder classifies every JA as FORWARD_GOTO
-			 * or DIRECT_EXIT; reaching here is a bug.
+			/* Reorder classifies every JA as ALL or EXIT;
+			 * reaching here is a bug.
 			 */
 			WARN_ON_ONCE(1);
 			return -EINVAL;
@@ -2742,8 +2742,8 @@ int knod_bpf_jit(struct knod_dev *knodev,
 			struct knod_insn_meta *br;
 
 			list_for_each_entry(br, &knod_prog->insns, l) {
-				if ((br->branch_type == KNOD_BR_FORWARD_SKIP ||
-				     br->branch_type == KNOD_BR_FORWARD_GOTO) &&
+				if ((br->branch_type == KNOD_BR_SOME ||
+				     br->branch_type == KNOD_BR_ALL) &&
 				    br->merge_point == meta) {
 					knod_emit(priv, meta, s_or_b64,
 						  AMDGCN_SREG_EXEC_LO,
