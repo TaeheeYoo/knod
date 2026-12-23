@@ -274,9 +274,9 @@ static const char *knod_branch_type_str(enum knod_branch_type type)
 {
 	switch (type) {
 	case KNOD_BR_NONE:		return "NONE";
-	case KNOD_BR_DIRECT_EXIT:	return "DIRECT_EXIT";
-	case KNOD_BR_FORWARD_SKIP:	return "FORWARD_SKIP";
-	case KNOD_BR_FORWARD_GOTO:	return "FORWARD_GOTO";
+	case KNOD_BR_EXIT:	return "EXIT";
+	case KNOD_BR_SOME:	return "SOME";
+	case KNOD_BR_ALL:	return "ALL";
 	default:			return "UNKNOWN";
 	}
 }
@@ -289,7 +289,7 @@ static int bpf_cfg_show(struct seq_file *m, void *v)
 	if (!priv || !priv->knod_prog)
 		return 0;
 
-	seq_puts(m, "===[STRUCTURIZED CFG]===\n");
+	seq_puts(m, "===[THREAD FRONTIERS]===\n");
 	seq_printf(m, "exec_save_pairs_used: %u\n",
 		   priv->knod_prog->exec_save_pairs_used);
 	seq_printf(m, "done_mask: s[%d:%d]\n",
@@ -337,8 +337,8 @@ static int bpf_cfg_show(struct seq_file *m, void *v)
 
 			seq_puts(m, "YES      restore:");
 			list_for_each_entry(br, &priv->knod_prog->insns, l) {
-				if ((br->branch_type == KNOD_BR_FORWARD_SKIP ||
-				     br->branch_type == KNOD_BR_FORWARD_GOTO) &&
+				if ((br->branch_type == KNOD_BR_SOME ||
+				     br->branch_type == KNOD_BR_ALL) &&
 				    br->merge_point == meta)
 					seq_printf(m, " s[%d:%d](from bpf#%d)",
 						   br->exec_save_sreg,

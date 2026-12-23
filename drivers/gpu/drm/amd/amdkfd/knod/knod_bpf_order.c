@@ -482,8 +482,8 @@ void knod_bpf_plan_order(struct knod_prog *knod_prog)
 		if (knod_bpf_ordered_access(meta, maps, n, false))
 			last_access = max(last_access, meta->linear_idx);
 	list_for_each_entry(meta, &knod_prog->insns, l) {
-		if (meta->branch_type != KNOD_BR_FORWARD_SKIP &&
-		    meta->branch_type != KNOD_BR_FORWARD_GOTO)
+		if (meta->branch_type != KNOD_BR_SOME &&
+		    meta->branch_type != KNOD_BR_ALL)
 			continue;
 		if (meta->linear_idx >= p->linear_idx ||
 		    meta->merge_point->linear_idx <= p->linear_idx ||

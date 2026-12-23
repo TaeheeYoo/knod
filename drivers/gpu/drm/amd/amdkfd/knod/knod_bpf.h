@@ -207,13 +207,13 @@ struct knod_bpf_reg_state {
 	bool var_off;
 };
 
-/* Structurized CFG branch types */
+/* How a branch is lowered, by where it goes in the layout. */
 enum knod_branch_type {
 	KNOD_BR_NONE = 0,	/* not a branch */
-	/* backward jump to exit: inline retval + done_mask update */
-	KNOD_BR_DIRECT_EXIT,
-	KNOD_BR_FORWARD_SKIP,	/* forward jump: skip region via EXEC mask */
-	KNOD_BR_FORWARD_GOTO,	/* forward jump crossing other branch scopes */
+	/* to r0 = constant; exit: the lanes take the value and are done */
+	KNOD_BR_EXIT,
+	KNOD_BR_SOME,	/* conditional: the lanes it is true for jump */
+	KNOD_BR_ALL,	/* BPF_JA: every live lane jumps */
 };
 
 enum knod_minmax {
@@ -278,24 +278,21 @@ struct knod_insn_meta {
 	u32 amdgpu_insn_idx;
 	u32 amdgpu_insns;
 
-	union {
-		/* pointer ops (ld/st/xadd) */
-		struct {
-			struct bpf_reg_state ptr;
-			bool ptr_not_const;
-		};
-		/* jump */
-		struct {
-			struct knod_insn_meta *jmp_dst;
-			bool jump_neg_op;
-			/* structurized CFG */
-			enum knod_branch_type branch_type;
-			/* SGPR index for s_and_saveexec_b64 */
-			u8 exec_save_sreg;
-			/* where EXEC is restored */
-			struct knod_insn_meta *merge_point;
-		};
-	};
+	/* pointer ops (ld/st/xadd) */
+	struct bpf_reg_state ptr;
+	bool ptr_not_const;
+	/* jump.  Not in a union with the pointer state: the CFG passes read
+	 * branch_type and merge_point off every meta, and on a load or store
+	 * they would read the pointer's bytes.
+	 */
+	struct knod_insn_meta *jmp_dst;
+	bool jump_neg_op;
+	/* how the branch is lowered */
+	enum knod_branch_type branch_type;
+	/* SGPR index for s_and_saveexec_b64 */
+	u8 exec_save_sreg;
+	/* where EXEC is restored */
+	struct knod_insn_meta *merge_point;
 
 	struct knod_bpf_reg_state sreg;
 	struct knod_bpf_reg_state dreg;
@@ -453,7 +450,7 @@ struct knod_prog {
 	unsigned int n_insns;
 	int insn_idx;
 
-	/* Structurized CFG state.  The three below are the same on every
+	/* Thread frontiers' state.  The three below are the same on every
 	 * generation and never move; they are kept per program so the cfg
 	 * view can print them next to what used them.
 	 */
@@ -586,18 +583,22 @@ static inline bool is_mbpf_store(const struct knod_insn_meta *meta)
 
 
 
+/* Of either jump class: BPF_JMP32 | BPF_JA (gotol) is a jump as BPF_JA is. */
 static inline bool is_mbpf_cond_jump(const struct knod_insn_meta *meta)
 {
 	u8 op;
 
-	if (is_mbpf_jmp32(meta))
-		return true;
-
-	if (!is_mbpf_jmp64(meta))
+	if (!is_mbpf_jmp(meta))
 		return false;
 
 	op = mbpf_op(meta);
 	return op != BPF_JA && op != BPF_EXIT && op != BPF_CALL;
+}
+
+static inline bool is_mbpf_may_goto(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_JMP | BPF_JCOND) &&
+	       insn->src_reg == BPF_MAY_GOTO;
 }
 
 /* A helper, by number: not a BPF-to-BPF call, whose imm is an offset, nor a

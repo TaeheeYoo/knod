@@ -388,7 +388,7 @@ static bool knod_meta_is_terminator(const struct knod_insn_meta *meta)
 }
 
 /* Target instruction index of a conditional jump or BPF_JA. */
-static short knod_meta_jump_target_idx(const struct knod_insn_meta *meta)
+static int knod_meta_jump_target_idx(const struct knod_insn_meta *meta)
 {
 	if (meta->insn.code == (BPF_JMP32 | BPF_JA | BPF_K))
 		return meta->bpf_insn_idx + meta->insn.imm + 1;
@@ -427,7 +427,7 @@ static int knod_bpf_build_bbs(struct knod_prog *knod_prog, struct knod_bb *bbs)
 	struct knod_insn_meta *meta, *tgt;
 	struct knod_bb *cur = NULL;
 	int n_bbs = 0;
-	short tgt_idx;
+	int tgt_idx;
 
 	/* Pass A: mark every jump target as a leader. */
 	list_for_each_entry(meta, &knod_prog->insns, l)
@@ -772,7 +772,7 @@ static struct knod_bb *knod_bb_fall_succ(struct knod_bb *bb)
  * Reorder the instruction list into reverse-postorder so every control-flow
  * edge points forward, and splice in a synthetic BPF_JA wherever a block's
  * not-taken successor no longer follows it in list order.  After this the
- * emitter's forward-only machinery (FORWARD_SKIP / FORWARD_GOTO) handles the
+ * emitter's forward-only machinery (KNOD_BR_SOME / KNOD_BR_ALL) handles the
  * whole program - including the backward-in-byte-order, non-loop jumps that
  * the old jmp_off < 0 heuristic miscompiled.
  *
@@ -856,14 +856,13 @@ static int knod_bpf_reorder_rpo(struct knod_prog *knod_prog,
 
 /*
  * Classify branches by linear position after the RPO reorder.  Every edge is
- * now forward, so a conditional jump is FORWARD_SKIP (or DIRECT_EXIT when it
- * targets the exit), and every BPF_JA - real or synthetic - is FORWARD_GOTO
- * (or DIRECT_EXIT).
+ * now forward, so a conditional jump is SOME (or EXIT when it targets the
+ * exit), and every BPF_JA - real or synthetic - is ALL (or EXIT).
  */
 static int knod_bpf_classify_linear(struct knod_prog *knod_prog)
 {
 	struct knod_insn_meta *meta, *target;
-	short ti;
+	int ti;
 
 	list_for_each_entry(meta, &knod_prog->insns, l) {
 		if (is_mbpf_cond_jump(meta)) {
@@ -896,13 +895,13 @@ static int knod_bpf_classify_linear(struct knod_prog *knod_prog)
 				meta->linear_idx, target->linear_idx);
 
 		if (knod_bpf_is_direct_exit_target(knod_prog, target)) {
-			meta->branch_type = KNOD_BR_DIRECT_EXIT;
+			meta->branch_type = KNOD_BR_EXIT;
 			meta->merge_point = target;
 			continue;
 		}
 
 		meta->branch_type = is_mbpf_cond_jump(meta) ?
-			KNOD_BR_FORWARD_SKIP : KNOD_BR_FORWARD_GOTO;
+			KNOD_BR_SOME : KNOD_BR_ALL;
 		meta->merge_point = target;
 		target->is_merge_point = true;
 	}
@@ -1005,8 +1004,8 @@ static int knod_bpf_alloc_exec_sregs(struct knod_prog *knod_prog)
 			}
 		}
 
-		if (meta->branch_type != KNOD_BR_FORWARD_SKIP &&
-		    meta->branch_type != KNOD_BR_FORWARD_GOTO)
+		if (meta->branch_type != KNOD_BR_SOME &&
+		    meta->branch_type != KNOD_BR_ALL)
 			continue;
 
 		if (free_top == 0) {
@@ -1031,14 +1030,15 @@ static int knod_bpf_alloc_exec_sregs(struct knod_prog *knod_prog)
 }
 
 /*
- * knod_bpf_analyze_cfg - Classify branches and allocate SGPRs for
- * structurized CFG.
+ * knod_bpf_analyze_cfg - Lay the blocks out and classify the branches, for
+ * thread frontiers.
  *
- * Runs before instruction emission. For each conditional branch:
- *   - Backward jump or jump to EXIT -> DIRECT_EXIT (no SGPR needed)
- *   - Forward jump to non-EXIT -> FORWARD_SKIP, allocate SGPR pair
+ * Runs before instruction emission.  After the reorder every jump goes
+ * forward: a conditional one is SOME and a JA ALL, each given an SGPR pair
+ * for its jumping lanes, or EXIT when it goes to r0 = constant; exit.
  *
- * The "save jumping lanes" pattern handles crossing scopes correctly:
+ * Saving only the jumping lanes handles crossing scopes: a merge point puts
+ * back the pairs of the branches that go to it, and no others.
  *   branch: s_and_b64 s[n], exec, vcc; s_andn2_b64 exec, exec, vcc
  *   merge:  s_or_b64 exec, exec, s[n]
  *
@@ -1094,6 +1094,13 @@ int knod_bpf_drop_dead_insns(struct knod_prog *knod_prog,
 {
 	struct knod_insn_meta *meta, *tmp, *tgt;
 	int off;
+
+	/* may_goto jumps once its loop budget runs out.  With no loop, each
+	 * runs at most once a packet and the budget never does: it is a no-op.
+	 */
+	list_for_each_entry(meta, &knod_prog->insns, l)
+		if (is_mbpf_may_goto(&meta->insn))
+			meta->flags |= FLAG_INSN_SKIP_NOOP;
 
 	list_for_each_entry(meta, &knod_prog->insns, l) {
 		if (meta->flags & FLAG_INSN_SKIP_MASK)

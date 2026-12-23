@@ -2392,7 +2392,7 @@ static inline u32 emit_gfx10_s_code_end(union amdgcn_gfx10_insn *insn)
 	return 4;
 }
 
-/* Structurized CFG instructions.
+/* The scalar instructions branches are made of.
  * These use raw SGPR indices for 64-bit pair operations involving
  * EXEC (126) and VCC (106) special registers.
  */

@@ -1595,22 +1595,6 @@ err_filp_close:
 	return err;
 }
 
-static int knod_mem_show(struct seq_file *s, void *unused)
-{
-	struct knod *knod = s->private;
-	struct knod_mem *mem;
-
-	spin_lock(&knod->active_lock);
-	list_for_each_entry(mem, &knod->active_list, list)
-		seq_printf(s, "0x%012llx-0x%012llx %10u flags 0x%08x %s %pS\n",
-			   mem->gaddr, mem->gaddr + mem->size, mem->size,
-			   mem->flags, mem->kaddr ? "kmap" : "    ",
-			   mem->owner);
-	spin_unlock(&knod->active_lock);
-	return 0;
-}
-DEFINE_SHOW_ATTRIBUTE(knod_mem);
-
 /* Match the KFD queue accounting used for CWSR backing.  Keep this local to
  * KNOD so the persistent-shader admission check can use the generation's
  * VGPR file size without changing generic queue policy.
@@ -1922,30 +1906,7 @@ struct knod *knod_alloc_ctx(struct knod_dev *knodev, int queue_cnt, int id,
 
 	list_add_tail(&knod->list, &ctx_list);
 
-	/* Create shared debugfs directory under dri/<N>/knod/ */
-	{
-		struct drm_minor *minor = adev_to_drm(pdd->dev->adev)->render;
-
-		if (minor && minor->debugfs_root) {
-			struct dentry *dir;
-			bool created = false;
-
-			dir = debugfs_lookup("knod", minor->debugfs_root);
-			if (!dir) {
-				dir = debugfs_create_dir("knod",
-							 minor->debugfs_root);
-				if (IS_ERR(dir))
-					dir = NULL;
-				else
-					created = true;
-			}
-			knod->debug_dir = dir;
-			/* only the ctx that created the dir adds the file */
-			if (created)
-				debugfs_create_file("mem", 0444, dir,
-						    knod, &knod_mem_fops);
-		}
-	}
+	knod_ctx_debugfs_init(knod, adev_to_drm(pdd->dev->adev)->render);
 
 	return knod;
 
@@ -2001,7 +1962,7 @@ void knod_release_ctx(struct knod *knod)
 
 	list_del(&knod->list);
 
-	debugfs_remove_recursive(knod->debug_dir);
+	knod_ctx_debugfs_exit(knod);
 	knod_blob_free(&knod->core_blob);
 
 	/* Release SDMA queues - destroy queue/event BEFORE freeing BOs.
