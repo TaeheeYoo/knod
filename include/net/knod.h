@@ -127,10 +127,9 @@ struct knod_accel_ops {
 	 */
 	void (*attached)(struct knod_dev *knodev);
 	struct knod_accel_xdp_ops *xdp_ops;
-	struct knod_accel_ipsec_ops *ipsec_ops;
 
 	/* IPsec crypto offload on or off: the knod link's esp-hw-offload. */
-	int (*ipsec_set)(struct knod_accel *accel, bool on);
+	int (*ipsec_set)(struct knod_dev *knodev, bool on);
 };
 
 #define __NOD_FLAGS_XDP		0
@@ -145,9 +144,6 @@ struct knod_accel_ops {
 
 #define KNOD_SPSC_MAX		32
 
-#define KNOD_STATUS_FREE		0
-#define KNOD_STATUS_USED		1
-
 struct knod_accel_xdp {
 	struct bpf_offload_dev *bpf_dev;
 	struct xdp_attachment_info xdp;
@@ -157,17 +153,14 @@ struct knod_accel_xdp {
 	void *priv;
 };
 
+/* A GPU, which any number of NICs attach to, each through its own knod_dev. */
 struct knod_accel {
 	struct list_head list;
 	struct knod_accel_ops *accel_ops;
 	struct module *owner;
-	struct knod_accel_xdp xdp;
-	struct knod_dev *knodev;
-	int status;
 	int type;
 	int flags;
 	int id;
-	void *priv;
 	char name[16];
 };
 
@@ -180,6 +173,12 @@ struct knod_dev {
 	struct net_device *upper;
 
 	struct knod_accel_ops *accel_ops;
+	/* The accel driver's own, for this NIC: its context, XDP, and the
+	 * IPsec ops while the link has IPsec on.
+	 */
+	void *priv;
+	struct knod_accel_xdp xdp;
+	struct knod_accel_ipsec_ops *ipsec_ops;
 	/* per-queue priv data */
 	struct knod_work_priv *wpriv;
 	bool started;
@@ -197,24 +196,24 @@ static inline struct net_device *knod_dev_stack(struct knod_dev *knodev)
 
 static inline bool knod_dev_active(struct knod_dev *knodev)
 {
-	return !!knodev->accel->xdp.xdp_hw.prog;
+	return !!knodev->xdp.xdp_hw.prog;
 }
 
 static inline struct bpf_prog *
 knod_dev_offloaded(struct knod_dev *knodev)
 {
-	return knodev->accel->xdp.bpf_offloaded;
+	return knodev->xdp.bpf_offloaded;
 }
 
 static inline void knod_dev_offload(struct knod_dev *knodev,
 					   struct bpf_prog *bpf_offloaded)
 {
-	knodev->accel->xdp.bpf_offloaded = bpf_offloaded;
+	knodev->xdp.bpf_offloaded = bpf_offloaded;
 }
 
 static inline bool knod_dev_map_empty(struct knod_dev *knodev)
 {
-	return list_empty(&knodev->accel->xdp.bound_maps);
+	return list_empty(&knodev->xdp.bound_maps);
 }
 
 void knod_accel_register(struct knod_accel *accel);

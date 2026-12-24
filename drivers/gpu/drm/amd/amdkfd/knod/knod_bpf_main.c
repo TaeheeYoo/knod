@@ -269,7 +269,7 @@ static void knod_bpf_link_callees(struct knod_bpf_priv *priv,
 /* No program: the engine's receive kernel, which passes everything. */
 static int knod_bpf_reload_pass(struct knod_dev *knodev)
 {
-	struct knod_bpf_priv *priv = knodev->accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 	int err;
 
 	if (!priv)
@@ -295,7 +295,7 @@ static int knod_setup_bpf_prog(struct bpf_prog *prog)
 	u8 *kernel_ptr;
 	int err = 0;
 
-	priv = (struct knod_bpf_priv *)knodev->accel->xdp.priv;
+	priv = (struct knod_bpf_priv *)knodev->xdp.priv;
 
 	if (prog) {
 		list_for_each_entry(meta, &priv->knod_prog->pre_insns, l)
@@ -391,7 +391,7 @@ static void knod_priv_exit(struct knod_bpf_priv *priv)
 	 * Free outside the lock since knod_free_mem() may sleep.
 	 */
 	mutex_lock(&knodev->lock);
-	list_splice_init(&knodev->accel->xdp.bound_maps, &reap);
+	list_splice_init(&knodev->xdp.bound_maps, &reap);
 	list_splice_init(&priv->dead_maps, &reap);
 	mutex_unlock(&knodev->lock);
 
@@ -436,10 +436,9 @@ static int knod_priv_init(struct knod_bpf_priv *priv)
 	return 0;
 }
 
-static struct knod_bpf_priv *__knod_accel_xdp_init(struct knod_accel *accel,
-						   struct knod_dev *knodev)
+static struct knod_bpf_priv *__knod_accel_xdp_init(struct knod_dev *knodev)
 {
-	struct knod *knod = (struct knod *)knodev->accel->priv;
+	struct knod *knod = (struct knod *)knodev->priv;
 	struct knod_bpf_priv *priv;
 	int err;
 
@@ -478,13 +477,12 @@ static struct knod_bpf_priv *__knod_accel_xdp_init(struct knod_accel *accel,
 		goto err_blob;
 	}
 
-	INIT_LIST_HEAD(&accel->xdp.bound_maps);
-	accel->flags |= KNOD_FLAGS_XDP;
-	accel->xdp.priv = priv;
+	INIT_LIST_HEAD(&knodev->xdp.bound_maps);
+	knodev->xdp.priv = priv;
 	list_add(&priv->list, &priv_list);
 
 	priv->knod = knod;
-	priv->accel = accel;
+	priv->accel = knodev->accel;
 	priv->knodev = knodev;
 	priv->dev = knod_dev_stack(knodev);
 
@@ -507,8 +505,7 @@ err_blob:
 /* BPF on: allocate the BPF GPU compute resources. */
 static int knod_bpf_activate(struct knod_dev *knodev)
 {
-	struct knod_accel *accel = knodev->accel;
-	struct knod_bpf_priv *priv = accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 
 	/* Init refused this accel at attach (blob); it said why.  And no
 	 * engine to run a program in.
@@ -533,17 +530,16 @@ static int knod_bpf_activate(struct knod_dev *knodev)
 /* BPF off: free the BPF GPU compute resources. */
 static void knod_bpf_deactivate(struct knod_dev *knodev)
 {
-	struct knod_bpf_priv *priv = knodev->accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 
 	knod_priv_exit(priv);
 }
 
-static void __knod_accel_xdp_exit(struct knod_accel *accel,
+static void __knod_accel_xdp_exit(struct knod_dev *knodev,
 				  struct knod_bpf_priv *priv)
 {
 	/* GPU compute buffers are freed by ->deactivate(); free the rest. */
-	memset(&accel->xdp, 0, sizeof(struct knod_accel_xdp));
-	accel->flags &= ~KNOD_FLAGS_XDP;
+	memset(&knodev->xdp, 0, sizeof(struct knod_accel_xdp));
 	list_del(&priv->list);
 	knod_blob_free(&priv->blob);
 	kfree(priv);
@@ -552,7 +548,7 @@ static void __knod_accel_xdp_exit(struct knod_accel *accel,
 static int knod_bpf_offload(struct knod_dev *knodev,
 			    struct bpf_prog *prog, bool oldprog)
 {
-	struct knod_bpf_priv *priv = knodev->accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 	int err = 0;
 
 	WARN(!!knod_dev_offloaded(knodev) != oldprog,
@@ -582,7 +578,7 @@ static int knod_bpf_xdp_offload_prog(struct knod_dev *knodev,
 		return 0;
 
 	if (!knod_dev_active(knodev) && bpf->prog &&
-	    knodev->accel->xdp.bpf_offloaded) {
+	    knodev->xdp.bpf_offloaded) {
 		return -EBUSY;
 	}
 
@@ -598,7 +594,7 @@ static int knod_bpf_xdp_set_prog(struct knod_dev *knodev,
 	if (err)
 		return err;
 
-	xdp_attachment_setup(&knodev->accel->xdp.xdp_hw, bpf);
+	xdp_attachment_setup(&knodev->xdp.xdp_hw, bpf);
 
 	return 0;
 }
@@ -633,7 +629,7 @@ static void knod_bpf_destroy_prog(struct bpf_prog *prog)
 {
 	struct knod_prog *knod_prog = prog->aux->offload->dev_priv;
 	struct knod_dev *knodev = knod_prog->knodev;
-	struct knod_bpf_priv *priv = knodev->accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 
 	/*
 	 * Normally the prog was already uninstalled (offload with a NULL prog
@@ -691,10 +687,9 @@ static int knod_bpf_xdp_install(struct knod_dev *knodev,
 /* attach: allocate the permanent per-attach priv struct. */
 static int knod_accel_xdp_init(struct knod_dev *knodev)
 {
-	struct knod_accel *accel = knodev->accel;
 	struct knod_bpf_priv *priv;
 
-	priv = __knod_accel_xdp_init(accel, knodev);
+	priv = __knod_accel_xdp_init(knodev);
 	if (IS_ERR(priv))
 		return PTR_ERR(priv);
 	return 0;
@@ -703,15 +698,14 @@ static int knod_accel_xdp_init(struct knod_dev *knodev)
 /* detach: free the permanent priv struct. */
 static void knod_accel_xdp_exit(struct knod_dev *knodev)
 {
-	struct knod_accel *accel = knodev->accel;
-	struct knod_bpf_priv *priv = accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 
 	/* Nothing to drop when init failed at attach, or when the state has
 	 * already been dropped once.
 	 */
 	if (!priv)
 		return;
-	__knod_accel_xdp_exit(accel, priv);
+	__knod_accel_xdp_exit(knodev, priv);
 }
 
 /*
@@ -721,8 +715,7 @@ static void knod_accel_xdp_exit(struct knod_dev *knodev)
  */
 static int knod_bpf_offload_init(struct knod_dev *knodev)
 {
-	struct knod_accel *accel = knodev->accel;
-	struct knod_bpf_priv *priv = accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 	struct bpf_offload_dev *bpf_dev;
 	int err;
 
@@ -736,7 +729,7 @@ static int knod_bpf_offload_init(struct knod_dev *knodev)
 		return err;
 	}
 	knod_debugfs_init(priv);
-	accel->xdp.bpf_dev = bpf_dev;
+	knodev->xdp.bpf_dev = bpf_dev;
 	return 0;
 }
 
@@ -748,13 +741,12 @@ static int knod_bpf_offload_init(struct knod_dev *knodev)
  */
 static void knod_bpf_offload_uninit(struct knod_dev *knodev)
 {
-	struct knod_accel *accel = knodev->accel;
-	struct knod_bpf_priv *priv = accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 
 	knod_debugfs_cleanup(priv);
-	bpf_offload_dev_netdev_unregister(accel->xdp.bpf_dev, priv->dev);
-	bpf_offload_dev_destroy(accel->xdp.bpf_dev);
-	accel->xdp.bpf_dev = NULL;
+	bpf_offload_dev_netdev_unregister(knodev->xdp.bpf_dev, priv->dev);
+	bpf_offload_dev_destroy(knodev->xdp.bpf_dev);
+	knodev->xdp.bpf_dev = NULL;
 }
 
 struct knod_accel_xdp_ops accel_xdp_ops = {

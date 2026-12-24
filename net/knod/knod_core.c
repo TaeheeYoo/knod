@@ -39,7 +39,6 @@ EXPORT_SYMBOL_GPL(knod_dev_unlock);
 void knod_accel_register(struct knod_accel *accel)
 {
 	mutex_lock(&knod_lock);
-	accel->status = KNOD_STATUS_FREE;
 	list_add(&accel->list, &knod_accel_list);
 	mutex_unlock(&knod_lock);
 }
@@ -287,7 +286,7 @@ static struct knod_dev *knod_ipsec_find_xdev(struct net_device *dev)
 
 static struct knod_accel_ipsec_ops *knod_ipsec_ops(struct knod_dev *knodev)
 {
-	return knodev ? knodev->accel_ops->ipsec_ops : NULL;
+	return knodev ? READ_ONCE(knodev->ipsec_ops) : NULL;
 }
 
 static int knod_ipsec_xdo_state_add(struct net_device *dev,
@@ -542,7 +541,7 @@ int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
 	struct knod_dev *knodev;
 	int err, i;
 
-	if (knod_dev_lookup(dev) || accel->status == KNOD_STATUS_USED) {
+	if (knod_dev_lookup(dev)) {
 		pr_err("knod: %s already attached\n", netdev_name(dev));
 		return -EBUSY;
 	}
@@ -556,7 +555,6 @@ int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
 		return -ENODEV;
 	}
 
-	accel->knodev = knodev;
 	knodev->accel = accel;
 	knodev->netdev = dev;
 	knodev->upper = upper;
@@ -584,7 +582,6 @@ int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
 
 	pr_info("knod: %s attached to accel %d\n", netdev_name(dev), accel->id);
 	list_add_rcu(&knodev->list, &knod_dev_list);
-	accel->status = KNOD_STATUS_USED;
 
 	if (knodev->accel_ops->xdp_ops && knodev->accel_ops->xdp_ops->init) {
 		err = knodev->accel_ops->xdp_ops->init(knodev);
@@ -613,17 +610,12 @@ int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
 
 list_del:
 	knod_dev_list_del(knodev);
-	accel->status = KNOD_STATUS_FREE;
 	knod_pass_detach(knodev);
 	knodev->accel_ops->detach(knodev);
 unlock:
 	netdev_unlock(dev);
 	kfree(knodev->wpriv);
 free_xdev:
-	/* Unlinked before knodev goes, or a reader (e.g. knod_default_worker
-	 * via accel->knodev) dereferences a dangling pointer.
-	 */
-	accel->knodev = NULL;
 	module_put(accel->owner);
 	kfree(knodev);
 	return err;
@@ -652,8 +644,6 @@ int knod_dev_detach(struct knod_dev *knodev)
 	knod_pass_detach(knodev);
 	knodev->accel_ops->detach(knodev);
 	netdev_unlock(knodev->netdev);
-	accel->knodev = NULL;
-	accel->status = KNOD_STATUS_FREE;
 	for (i = 0; i < KNOD_SPSC_MAX; i++)
 		irq_work_sync(&knodev->wpriv[i].napi_kick);
 	kfree(knodev->wpriv);

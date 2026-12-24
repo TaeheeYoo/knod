@@ -88,7 +88,7 @@ static struct knod_mem *knod_ipsec_alloc_flags(struct knod *knod, size_t size,
 
 static struct knod_ipsec *knod_ipsec_of(struct knod_dev *knodev)
 {
-	struct knod *knod = READ_ONCE(knodev->accel->priv);
+	struct knod *knod = READ_ONCE(knodev->priv);
 
 	return knod ? knod->ipsec : NULL;
 }
@@ -476,7 +476,7 @@ static void knod_ipsec_free(struct knod_ipsec *ip)
 /*
  * IPsec's claim behind whatever program runs, and the crypto pool for the
  * ESP it claims, which finds the tables in the control block; the knod
- * link's xfrm states then go to the accel.  knod_accel_ops.ipsec_ops has to
+ * link's xfrm states then go to the accel.  The knod_dev's ipsec_ops has to
  * be set already.
  */
 int knod_ipsec_activate(struct knod *knod)
@@ -555,7 +555,7 @@ bool knod_ipsec_busy(struct knod *knod)
  */
 void knod_ipsec_deactivate(struct knod *knod)
 {
-	struct knod_dev *knodev = knod->accel->knodev;
+	struct knod_dev *knodev = knod->knodev;
 	struct knod_ipsec *ip = knod->ipsec;
 	struct knod_gda *g = knod->gda;
 

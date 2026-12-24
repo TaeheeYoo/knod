@@ -1054,27 +1054,24 @@ static const struct file_operations knod_gda_tx_fops = {
 	.write = knod_gda_tx_write,
 };
 
-/* dri/<N>/knod/, shared by every knod on the device, and its mem file,
- * added by the knod that made the directory.
+/* dri/<N>/knod.<link>/, a knod's own: the knod link of the NIC it runs, or
+ * "standalone".  Several NICs share a GPU, each with its directory.
  */
-void knod_ctx_debugfs_init(struct knod *knod, struct drm_minor *minor)
+void knod_ctx_debugfs_init(struct knod *knod, struct drm_minor *minor,
+			   struct knod_dev *knodev)
 {
+	char name[8 + IFNAMSIZ];
 	struct dentry *dir;
-	bool created = false;
 
 	if (!minor || !minor->debugfs_root)
 		return;
-	dir = debugfs_lookup("knod", minor->debugfs_root);
-	if (!dir) {
-		dir = debugfs_create_dir("knod", minor->debugfs_root);
-		if (IS_ERR(dir))
-			dir = NULL;
-		else
-			created = true;
-	}
+	snprintf(name, sizeof(name), "knod.%s",
+		 knodev ? netdev_name(knod_dev_stack(knodev)) : "standalone");
+	dir = debugfs_create_dir(name, minor->debugfs_root);
+	if (IS_ERR(dir))
+		return;
 	knod->debug_dir = dir;
-	if (created)
-		debugfs_create_file("mem", 0444, dir, knod, &knod_mem_fops);
+	debugfs_create_file("mem", 0444, dir, knod, &knod_mem_fops);
 }
 
 void knod_ctx_debugfs_exit(struct knod *knod)

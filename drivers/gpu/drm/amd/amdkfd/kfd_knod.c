@@ -85,8 +85,11 @@ LIST_HEAD(ctx_list);
  */
 static int knod_requested_queue_cnt = 1;
 
-static struct knod_accel *accels[KNOD_MAX_AQL];
-static int nr_accels;
+/* One accel per GPU, by its render node's minor, which is also its id: any
+ * number of NICs attach to it, each with a context of its own.
+ */
+#define KNOD_MAX_GPUS	256
+static struct knod_accel *accels[KNOD_MAX_GPUS];
 static struct knod_accel_ops accel_ops;
 
 /*
@@ -1906,7 +1909,7 @@ struct knod *knod_alloc_ctx(struct knod_dev *knodev, int queue_cnt, int id,
 
 	list_add_tail(&knod->list, &ctx_list);
 
-	knod_ctx_debugfs_init(knod, adev_to_drm(pdd->dev->adev)->render);
+	knod_ctx_debugfs_init(knod, adev_to_drm(pdd->dev->adev)->render, knodev);
 
 	return knod;
 
@@ -2038,7 +2041,7 @@ EXPORT_SYMBOL(knod_release_ctx);
  */
 static void knod_bpf_off(struct knod *knod)
 {
-	struct knod_dev *knodev = knod->accel->knodev;
+	struct knod_dev *knodev = knod->knodev;
 
 	if (!knod->bpf_on)
 		return;
@@ -2060,7 +2063,7 @@ static void knod_bpf_off(struct knod *knod)
 
 static int knod_bpf_on(struct knod *knod)
 {
-	struct knod_dev *knodev = knod->accel->knodev;
+	struct knod_dev *knodev = knod->knodev;
 	int err;
 
 	if (knod->bpf_on || !registered_xdp_ops)
@@ -2098,12 +2101,12 @@ static int knod_bpf_on(struct knod *knod)
  * runs, with the crypto pool for it, or out again with no SA left.  Under
  * rtnl.
  */
-static int knod_accel_ipsec_set(struct knod_accel *accel, bool on)
+static int knod_accel_ipsec_set(struct knod_dev *knodev, bool on)
 {
-	struct knod *knod = READ_ONCE(accel->priv);
+	struct knod *knod = READ_ONCE(knodev->priv);
 	int err;
 
-	if (!knod || !READ_ONCE(knod->accel->knodev))
+	if (!knod)
 		return -ENODEV;
 	if (on == !!knod->ipsec)
 		return 0;
@@ -2111,15 +2114,15 @@ static int knod_accel_ipsec_set(struct knod_accel *accel, bool on)
 		if (knod_ipsec_busy(knod))
 			return -EBUSY;
 		knod_ipsec_deactivate(knod);
-		WRITE_ONCE(accel_ops.ipsec_ops, NULL);
+		WRITE_ONCE(knodev->ipsec_ops, NULL);
 		return 0;
 	}
 	if (!IS_ENABLED(CONFIG_XFRM_OFFLOAD))
 		return -EOPNOTSUPP;
-	WRITE_ONCE(accel_ops.ipsec_ops, &knod_ipsec_accel_ops);
+	WRITE_ONCE(knodev->ipsec_ops, &knod_ipsec_accel_ops);
 	err = knod_ipsec_activate(knod);
 	if (err)
-		WRITE_ONCE(accel_ops.ipsec_ops, NULL);
+		WRITE_ONCE(knodev->ipsec_ops, NULL);
 	return err;
 }
 
@@ -2128,7 +2131,6 @@ static int knod_accel_ipsec_set(struct knod_accel *accel, bool on)
  * standalone user (knod_crypto) alone, or NIC attaches - never both, since
  * each would run its own shaders and queues on it.
  */
-#define KNOD_MAX_GPUS	256
 static DEFINE_MUTEX(knod_owner_lock);
 static DECLARE_BITMAP(knod_standalone_held, KNOD_MAX_GPUS);
 static unsigned int knod_attached_cnt[KNOD_MAX_GPUS];
@@ -2216,7 +2218,7 @@ EXPORT_SYMBOL_GPL(knod_standalone_put);
 static int knod_attach(struct knod_dev *knodev)
 {
 	struct knod_accel *accel = knodev->accel;
-	int render_idx = accel->id / KNOD_MAX_AQL;
+	int render_idx = accel->id;
 	struct net_device *netdev = knodev->netdev;
 	struct amdgpu_device *adev;
 	struct knod *knod;
@@ -2257,8 +2259,9 @@ static int knod_attach(struct knod_dev *knodev)
 		return err;
 	}
 
-	accel->priv = knod;
+	knodev->priv = knod;
 	knod->accel = accel;
+	knod->knodev = knodev;
 
 	/* On RDNA2 the first AQL dispatch after boot hangs when SMU's GFXOFF
 	 * exit races the doorbell: the completion signal is never decremented.
@@ -2282,7 +2285,7 @@ static int knod_attach(struct knod_dev *knodev)
 /* The RX buffers are bound and mapped: the engine can take the rings. */
 static void knod_accel_attached(struct knod_dev *knodev)
 {
-	struct knod *knod = knodev->accel->priv;
+	struct knod *knod = knodev->priv;
 	int err;
 
 	err = knod_gda_activate(knod);
@@ -2299,7 +2302,7 @@ static void knod_accel_attached(struct knod_dev *knodev)
 
 static void knod_pre_detach(struct knod_dev *knodev)
 {
-	struct knod *knod = knodev->accel->priv;
+	struct knod *knod = knodev->priv;
 
 	/*
 	 * Detach requires the interface down, so the engine is already
@@ -2308,7 +2311,7 @@ static void knod_pre_detach(struct knod_dev *knodev)
 	 */
 	if (knod->ipsec) {
 		knod_ipsec_deactivate(knod);
-		WRITE_ONCE(accel_ops.ipsec_ops, NULL);
+		WRITE_ONCE(knodev->ipsec_ops, NULL);
 	}
 	knod_bpf_off(knod);
 	knod_gda_deactivate(knod);
@@ -2319,7 +2322,7 @@ static void knod_pre_detach(struct knod_dev *knodev)
 
 static void knod_dev_start_worker(struct knod_dev *knodev)
 {
-	struct knod *knod = knodev->accel->priv;
+	struct knod *knod = knodev->priv;
 
 	/* Interface up: the engine onto the rings the NIC just built. */
 	if (knod && knod->gda)
@@ -2328,7 +2331,7 @@ static void knod_dev_start_worker(struct knod_dev *knodev)
 
 static void knod_dev_stop_worker(struct knod_dev *knodev)
 {
-	struct knod *knod = knodev->accel->priv;
+	struct knod *knod = knodev->priv;
 
 	/* Interface down: the shader leaves the rings where they stand. */
 	if (knod && knod->gda)
@@ -2337,13 +2340,12 @@ static void knod_dev_stop_worker(struct knod_dev *knodev)
 
 static void knod_detach(struct knod_dev *knodev)
 {
-	struct knod_accel *accel = knodev->accel;
-	struct knod *knod = accel->priv;
+	struct knod *knod = knodev->priv;
 	struct amdgpu_device *adev = knod->process->pdds[0]->dev->adev;
 	int render_idx = knod->render_idx;
 
 	knod_release_ctx(knod);
-	WRITE_ONCE(accel->priv, NULL);
+	WRITE_ONCE(knodev->priv, NULL);
 
 	amdgpu_gfx_off_ctrl(adev, true);
 	pm_runtime_put_autosuspend(adev_to_drm(adev)->dev);
@@ -2354,8 +2356,7 @@ static void knod_detach(struct knod_dev *knodev)
 static void *knod_accel_alloc_mem(struct knod_dev *knodev, size_t size,
 				  u64 *gaddr, void **priv)
 {
-	struct knod_accel *accel = knodev->accel;
-	struct knod *knod = accel->priv;
+	struct knod *knod = knodev->priv;
 	struct knod_mem *mem;
 
 	mem = knod_alloc_mem(knod, size, KFD_IOC_ALLOC_MEM_FLAGS_GTT |
@@ -2371,8 +2372,7 @@ static void *knod_accel_alloc_mem(struct knod_dev *knodev, size_t size,
 
 static void knod_accel_free_mem(struct knod_dev *knodev, void *priv)
 {
-	struct knod_accel *accel = knodev->accel;
-	struct knod *knod = accel->priv;
+	struct knod *knod = knodev->priv;
 	struct knod_mem *mem = priv;
 
 	knod_free_mem(knod, mem);
@@ -2380,7 +2380,7 @@ static void knod_accel_free_mem(struct knod_dev *knodev, void *priv)
 
 static int knod_accel_mp_map(struct knod_dev *knodev)
 {
-	struct knod *knod = knodev->accel->priv;
+	struct knod *knod = knodev->priv;
 	int i;
 
 	if (!knod)
@@ -2407,69 +2407,63 @@ static struct knod_accel_ops accel_ops = {
 	.ipsec_set = knod_accel_ipsec_set,
 };
 
-/* knod_bpf's state on or off on every attached accel. */
+/* Whether @knodev is a NIC on one of this driver's GPUs, its context made.
+ * Its list is walked under knod_dev_lock().
+ */
+static bool knod_dev_ours(struct knod_dev *knodev)
+{
+	return knodev->accel_ops == &accel_ops && READ_ONCE(knodev->priv);
+}
+
+/* knod_bpf's state on or off on every attached NIC. */
 static void knod_bpf_all(bool on)
 {
-	struct knod *knod;
-	int i, err;
+	struct knod_dev *knodev;
+	int err;
 
-	for (i = 0; i < nr_accels; i++) {
-		if (!accels[i])
-			continue;
-		knod = READ_ONCE(accels[i]->priv);
-		if (!knod || !READ_ONCE(accels[i]->knodev))
+	for_each_xdev(knodev) {
+		if (!knod_dev_ours(knodev))
 			continue;
 		if (!on) {
-			knod_bpf_off(knod);
+			knod_bpf_off(knodev->priv);
 			continue;
 		}
-		err = knod_bpf_on(knod);
+		err = knod_bpf_on(knodev->priv);
 		if (err)
-			pr_warn("knod: accel %u: no XDP offload: %d\n",
-				accels[i]->id, err);
+			pr_warn("knod: %s: no XDP offload: %d\n",
+				netdev_name(knodev->netdev), err);
 	}
 }
 
 void knod_accel_xdp_register(struct knod_accel_xdp_ops *xdp_ops)
 {
-	int i;
+	struct knod_dev *knodev;
 
 	/*
-	 * Module load sets up the permanent per-attach state on accels
+	 * Module load sets up the permanent per-attach state on NICs
 	 * already attached, and turns BPF on there as attach does.  Under
 	 * rtnl, as attach is.
 	 */
 	ASSERT_RTNL();
 	WRITE_ONCE(registered_xdp_ops, xdp_ops);
-	for (i = 0; i < nr_accels; i++) {
-		struct knod_dev *knodev;
-
-		if (!accels[i])
-			continue;
-		knodev = READ_ONCE(accels[i]->knodev);
-		if (knodev && xdp_ops->init)
+	for_each_xdev(knodev)
+		if (knod_dev_ours(knodev) && xdp_ops->init)
 			xdp_ops->init(knodev);
-	}
 	knod_bpf_all(true);
 }
 EXPORT_SYMBOL(knod_accel_xdp_register);
 
 void knod_accel_xdp_unregister(void)
 {
-	int i;
+	struct knod_dev *knodev;
 
 	/* Leave BPF, then drop the permanent state.  Under rtnl. */
 	ASSERT_RTNL();
 	knod_bpf_all(false);
-	for (i = 0; i < nr_accels; i++) {
-		struct knod_dev *knodev;
-
-		if (!accels[i])
-			continue;
-		knodev = READ_ONCE(accels[i]->knodev);
-		if (knodev && registered_xdp_ops && registered_xdp_ops->exit)
+	for_each_xdev(knodev)
+		if (knod_dev_ours(knodev) && registered_xdp_ops &&
+		    registered_xdp_ops->exit)
 			registered_xdp_ops->exit(knodev);
-	}
 	WRITE_ONCE(registered_xdp_ops, NULL);
 }
 EXPORT_SYMBOL(knod_accel_xdp_unregister);
@@ -2506,54 +2500,42 @@ EXPORT_SYMBOL(knod_request_queue_cnt);
 
 int knod_init(struct amdgpu_device *adev)
 {
-	int base_id = adev_to_drm(adev)->render->index * KNOD_MAX_AQL;
+	int id = adev_to_drm(adev)->render->index;
 	struct knod_accel *accel;
-	int i, n;
 
-	n = KNOD_MAX_AQL;
-
-	for (i = 0; i < n; i++) {
-		accel = kzalloc_obj(struct knod_accel, GFP_KERNEL);
-		if (!accel) {
-			pr_err("knod: Failed to allocate accel node %d\n", i);
-			goto err;
-		}
-
-		INIT_LIST_HEAD(&accel->list);
-		accel->type = KNOD_TYPE_GPU;
-		accel->accel_ops = &accel_ops;
-		accel->owner = THIS_MODULE;
-		accel->id = base_id + i;
-		snprintf(accel->name, sizeof(accel->name), "amdgpu-%d", i);
-		knod_accel_register(accel);
-		accels[i] = accel;
+	if (id < 0 || id >= KNOD_MAX_GPUS || accels[id])
+		return 0;
+	accel = kzalloc_obj(struct knod_accel, GFP_KERNEL);
+	if (!accel) {
+		pr_err("knod: no accel for GPU %d\n", id);
+		return 0;
 	}
-	nr_accels = n;
-
+	INIT_LIST_HEAD(&accel->list);
+	accel->type = KNOD_TYPE_GPU;
+	accel->accel_ops = &accel_ops;
+	accel->owner = THIS_MODULE;
+	accel->id = id;
+	snprintf(accel->name, sizeof(accel->name), "amdgpu-%d", id);
+	knod_accel_register(accel);
+	accels[id] = accel;
 	return 0;
+}
 
-err:
-	while (i-- > 0) {
-		knod_accel_unregister(accels[i]);
-		kfree(accels[i]);
-		accels[i] = NULL;
-	}
-	return 0;
+static void knod_accel_drop(int id)
+{
+	if (!accels[id])
+		return;
+	knod_accel_unregister(accels[id]);
+	kfree(accels[id]);
+	accels[id] = NULL;
 }
 
 void knod_fini(struct amdgpu_device *adev)
 {
-	int base_id = adev_to_drm(adev)->render->index * KNOD_MAX_AQL;
-	int i;
+	int id = adev_to_drm(adev)->render->index;
 
-	for (i = 0; i < nr_accels; i++) {
-		if (!accels[i] ||
-		    accels[i]->id / KNOD_MAX_AQL != base_id / KNOD_MAX_AQL)
-			continue;
-		knod_accel_unregister(accels[i]);
-		kfree(accels[i]);
-		accels[i] = NULL;
-	}
+	if (id >= 0 && id < KNOD_MAX_GPUS)
+		knod_accel_drop(id);
 }
 
 void knod_exit(void)
@@ -2561,14 +2543,8 @@ void knod_exit(void)
 	struct knod *knod, *tmp;
 	int i;
 
-	for (i = 0; i < nr_accels; i++) {
-		if (!accels[i])
-			continue;
-		knod_accel_unregister(accels[i]);
-		kfree(accels[i]);
-		accels[i] = NULL;
-	}
-	nr_accels = 0;
+	for (i = 0; i < KNOD_MAX_GPUS; i++)
+		knod_accel_drop(i);
 
 	list_for_each_entry_safe(knod, tmp, &ctx_list, list) {
 		knod_release_ctx(knod);

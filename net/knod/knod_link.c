@@ -143,8 +143,7 @@ static int knod_link_set_features(struct net_device *dev,
 	if (!knodev || !knodev->accel_ops->ipsec_set)
 		return -EOPNOTSUPP;
 	mutex_lock(&knod_lock);
-	err = knodev->accel_ops->ipsec_set(knodev->accel,
-					   !!(features & NETIF_F_HW_ESP));
+	err = knodev->accel_ops->ipsec_set(knodev, !!(features & NETIF_F_HW_ESP));
 	mutex_unlock(&knod_lock);
 	if (err)
 		netdev_warn(dev, "esp-hw-offload not turned %s: %d\n",

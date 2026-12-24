@@ -436,7 +436,7 @@ static u64 knod_bpf_map_gaddr(struct knod_bpf_priv *priv, int id)
 	struct knod_mem *mem;
 
 	mutex_lock(&knodev->lock);
-	list_for_each_entry(knod_map, &knodev->accel->xdp.bound_maps, list) {
+	list_for_each_entry(knod_map, &knodev->xdp.bound_maps, list) {
 		if (knod_map->offmap->map.id == id) {
 			mem = knod_map->mem;
 			mutex_unlock(&knodev->lock);
@@ -455,7 +455,7 @@ static struct knod_bpf_map *knod_bpf_map_find(struct knod_bpf_priv *priv,
 	struct knod_bpf_map *knod_map;
 
 	mutex_lock(&knodev->lock);
-	list_for_each_entry(knod_map, &knodev->accel->xdp.bound_maps, list) {
+	list_for_each_entry(knod_map, &knodev->xdp.bound_maps, list) {
 		if (knod_map->offmap->map.id == id) {
 			mutex_unlock(&knodev->lock);
 			return knod_map;
@@ -2660,7 +2660,7 @@ int knod_bpf_jit(struct knod_dev *knodev,
 		 struct knod_prog *knod_prog)
 {
 	struct knod_bpf_priv *priv =
-		(struct knod_bpf_priv *)knodev->accel->xdp.priv;
+		(struct knod_bpf_priv *)knodev->xdp.priv;
 	struct knod_insn_meta *meta, *stop;
 	bool skip = false;
 	u32 insn_idx = 0;

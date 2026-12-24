@@ -85,14 +85,6 @@ struct knod_event {
 	u32 slot;
 };
 
-/*
- * One accel per GPU: NIC:GPU is fixed 1:1 so a single NIC owns the whole
- * device. The accel id is just the DRM render index (stride 1). Pipeline
- * depth within the one accel is provided by KNOD_MAX_QUEUE_CNT HW queues,
- * unrelated to this stride.
- */
-#define KNOD_MAX_AQL  1
-
 /* Internal AQL/SDMA queue pairs per attached knod context. BPF can keep these
  * queues in flight independently while the public accel-id ABI remains stable.
  */
@@ -259,6 +251,8 @@ struct knod {
 	bool sdma_queue_created[NR_CPUS];
 	struct kfd_event_data *event_data;
 	struct knod_accel *accel;
+	/* The NIC this context runs, none for a standalone user's. */
+	struct knod_dev *knodev;
 	struct dentry *debug_dir;
 	/* The GDA engine running the NIC's rings for this accel: with no
 	 * program it passes every packet.  NULL until activated.
@@ -652,7 +646,8 @@ struct knod_persist_probe_cfg {
 int knod_persist_probe(struct seq_file *s, struct knod *knod,
 		       const struct knod_persist_probe_cfg *c);
 /* kfd_knod_debugfs.c */
-void knod_ctx_debugfs_init(struct knod *knod, struct drm_minor *minor);
+void knod_ctx_debugfs_init(struct knod *knod, struct drm_minor *minor,
+			   struct knod_dev *knodev);
 void knod_ctx_debugfs_exit(struct knod *knod);
 void knod_gda_debugfs_init(struct knod *knod, struct knod_gda *g);
 void knod_gda_debugfs_exit(struct knod *knod, struct knod_gda *g);
