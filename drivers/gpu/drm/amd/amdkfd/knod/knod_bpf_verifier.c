@@ -791,10 +791,11 @@ int knod_bpf_verify_insn(struct bpf_verifier_env *env,
 					 meta->insn.src_reg);
 		goto out;
 	}
-	/* Immediate packet stores need the same pointer provenance as STX. */
+	/* An immediate store goes where its pointer does, as STX's: BPF v4's,
+	 * to the stack and to maps too, not only to the packet.
+	 */
 	if (BPF_CLASS(meta->insn.code) == BPF_ST &&
-	    BPF_MODE(meta->insn.code) == BPF_MEM &&
-	    cur_regs(env)[meta->insn.dst_reg].type == PTR_TO_PACKET) {
+	    BPF_MODE(meta->insn.code) == BPF_MEM) {
 		err = knod_bpf_check_ptr(knod_prog, meta, env,
 					 meta->insn.dst_reg);
 		goto out;

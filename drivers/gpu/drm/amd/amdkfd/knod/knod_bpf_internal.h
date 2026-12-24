@@ -262,9 +262,12 @@ struct knod_live {
  * in that order under EXEC, a branch takes the lanes that jump out of EXEC,
  * and the block they jump to puts them back.  The CFG is not rewritten into
  * structured regions, as LLVM's StructurizeCFG would, and no stack of
- * reconvergence points is kept: the layout's order is the priority.  Unlike
- * the paper, a block with no lane on is not skipped (see
- * knod_bpf_emit_branch_tail()).  A *backward* jump has no such lowering
+ * reconvergence points is kept: the layout's order is the priority.  Where
+ * EXEC is left empty, the code goes on to the next place a lane can come
+ * back in - a merge point, or an ordered program's gate or resume point -
+ * whether a lane waits for it or not; the paper goes to the first block one
+ * does, which takes knowing at run time which pairs hold lanes.  A
+ * *backward* jump has no such lowering
  * unless it is a loop (a real GPU branch and EXEC convergence, not yet
  * implemented).
  *

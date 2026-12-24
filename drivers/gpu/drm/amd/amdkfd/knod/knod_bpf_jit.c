@@ -1475,8 +1475,7 @@ static void knod_bpf_emit_direct_exit_retval(struct knod_bpf_priv *priv,
  * compare, which left the jumping lanes in VCC.
  *
  * SOME: the jumping lanes into the branch's pair and out of EXEC; its merge
- * point puts them back.  No branch over the blocks between: the layout's
- * scopes cross, so a skip to one merge point would pass another's.
+ * point puts them back.
  *
  * EXIT: the exiting lanes get the target's return value and go to
  * done_mask; the rest go on.
@@ -1518,13 +1517,10 @@ static void knod_bpf_emit_branch_tail(struct knod_bpf_priv *priv,
 				  AMDGCN_SREG_VCC_LO);
 		}
 
-		/*
-		 * No GPU branch.  After the RPO reorder, branch scopes
-		 * interleave, so the jumping lanes must flow through every
-		 * following block under the EXEC mask and rejoin at their merge
-		 * point.  An s_cbranch_execz skipping ahead to the merge would
-		 * jump over other scopes' merge points and strand their saved
-		 * lanes (EXEC never restored -> act=0).
+		/* Not to the merge point when EXEC is left empty: scopes
+		 * cross, and the way there may pass another's merge point
+		 * and strand its lanes.  knod_bpf_jit() skips to the next
+		 * one.
 		 */
 		break;
 
@@ -2603,12 +2599,69 @@ static int knod_bpf_jit_jmp(struct knod_bpf_priv *priv,
 	}
 }
 
+/* Where a lane out of EXEC comes back in: a merge point; and an ordered
+ * program's gate, which every lane goes into, and its resume point.
+ */
+static bool knod_bpf_skip_stop(const struct knod_prog *knod_prog,
+			       const struct knod_insn_meta *meta)
+{
+	return meta->is_merge_point || meta == knod_prog->gate_at ||
+	       (knod_prog->gate_at && meta == knod_prog->resume_at);
+}
+
+/* An instruction after which EXEC may be empty: a branch or exit; and a
+ * stop, where it may stay so when no lane waited for it.
+ */
+static bool knod_bpf_drops_exec(const struct knod_prog *knod_prog,
+				const struct knod_insn_meta *meta)
+{
+	return meta->branch_type != KNOD_BR_NONE || knod_meta_is_exit(meta) ||
+	       knod_bpf_skip_stop(knod_prog, meta);
+}
+
+/* Whether @br's pair is given to a branch at or after its merge point. */
+static bool knod_bpf_pair_reused(struct knod_prog *knod_prog,
+				 const struct knod_insn_meta *br)
+{
+	struct knod_insn_meta *m = br->merge_point;
+
+	list_for_each_entry_from(m, &knod_prog->insns, l)
+		if ((m->branch_type == KNOD_BR_SOME ||
+		     m->branch_type == KNOD_BR_ALL) &&
+		    m->exec_save_sreg == br->exec_save_sreg)
+			return true;
+	return false;
+}
+
+/* Point every skip at its stop, @end the epilogue's place, in dwords as
+ * amdgpu_insn_idx is.
+ */
+static void knod_bpf_link_skips(struct knod_bpf_priv *priv,
+				struct knod_prog *knod_prog, u32 end)
+{
+	struct knod_insn_meta *meta;
+	u32 from, to;
+	int i;
+
+	list_for_each_entry(meta, &knod_prog->insns, l) {
+		if (meta->skip_insn < 0)
+			continue;
+		from = meta->amdgpu_insn_idx;
+		for (i = 0; i <= meta->skip_insn; i++)
+			from += meta->amdgpu_insn[i].size / 4;
+		to = meta->skip_to ? meta->skip_to->amdgpu_insn_idx : end;
+		emit_s_cbranch_execz(priv->isa_version,
+				     &meta->amdgpu_insn[meta->skip_insn],
+				     to - from);
+	}
+}
+
 int knod_bpf_jit(struct knod_dev *knodev,
 		 struct knod_prog *knod_prog)
 {
 	struct knod_bpf_priv *priv =
 		(struct knod_bpf_priv *)knodev->accel->xdp.priv;
-	struct knod_insn_meta *meta;
+	struct knod_insn_meta *meta, *stop;
 	bool skip = false;
 	u32 insn_idx = 0;
 	int map_id;
@@ -2695,12 +2748,9 @@ int knod_bpf_jit(struct knod_dev *knodev,
 	if (knod_prog->stack_scratch)
 		knod_prog->lds_bytes = 0;
 
-	/* Initialize all exec_save SGPRs to 0.
-	 * Without this, merge points that restore from exec_save SGPRs
-	 * of branches that were skipped (by an outer s_cbranch_execz)
-	 * would OR garbage into EXEC, enabling invalid lanes.
-	 * In the old code, BPF_EXIT used s_endpgm so execution never
-	 * reached those merge points; now it does.
+	/* Every exec_save pair to 0: a branch skipped over leaves its pair as
+	 * it was, and its merge point ORs that in.  A pair a second branch is
+	 * given is cleared again at the first one's merge point.
 	 *
 	 * The whole range, not the part this program uses, so that this is the
 	 * same instructions for every program and can be built once.  It costs
@@ -2721,7 +2771,15 @@ int knod_bpf_jit(struct knod_dev *knodev,
 	list_for_each_entry(meta, &knod_prog->pre_insns, l)
 		insn_idx += knod_meta_bytes(meta) / 4;
 
+	stop = NULL;
+	list_for_each_entry_reverse(meta, &knod_prog->insns, l) {
+		meta->skip_to = stop;
+		if (knod_bpf_skip_stop(knod_prog, meta))
+			stop = meta;
+	}
+
 	list_for_each_entry(meta, &knod_prog->insns, l) {
+		meta->skip_insn = -1;
 		if (skip) {
 			skip = false;
 			meta->amdgpu_insn_idx = AMDGPU_INSN_SKIP;
@@ -2749,6 +2807,14 @@ int knod_bpf_jit(struct knod_dev *knodev,
 						  AMDGCN_SREG_EXEC_LO,
 						  AMDGCN_SREG_EXEC_LO,
 						  br->exec_save_sreg);
+					/* A skip over the next branch to
+					 * have it would leave these lanes
+					 * in it for its merge.
+					 */
+					if (knod_bpf_pair_reused(knod_prog, br))
+						knod_emit(priv, meta, s_mov_b64,
+							  br->exec_save_sreg,
+							  AMDGCN_SREG_INTEGER_0);
 				}
 			}
 			/* Remove done lanes from restored EXEC */
@@ -2825,9 +2891,17 @@ insn_emitted:
 		}
 		if (meta->ptr.type == PTR_TO_PACKET)
 			knod_packet_store_cache_policy(priv, meta, 0);
+		/* With no lane left, on to where one comes back in. */
+		if (knod_bpf_drops_exec(knod_prog, meta) &&
+		    !list_is_last(&meta->l, &knod_prog->insns) &&
+		    meta->skip_to != list_next_entry(meta, l)) {
+			meta->skip_insn = meta->amdgpu_insns;
+			knod_emit(priv, meta, s_cbranch_execz, 0);
+		}
 		WARN_ON(meta->amdgpu_insns >= KNOD_META_INSNS);
 		insn_idx += knod_meta_bytes(meta) / 4;
 	}
+	knod_bpf_link_skips(priv, knod_prog, insn_idx);
 
 	return knod_bpf_emit_epilogue(priv, knod_prog);
 }
