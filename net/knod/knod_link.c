@@ -190,6 +190,7 @@ static void knod_link_setup(struct net_device *dev)
 
 static const struct nla_policy knod_link_policy[IFLA_KNOD_MAX + 1] = {
 	[IFLA_KNOD_ID]	= { .type = NLA_U32 },
+	[IFLA_KNOD_CUS]	= NLA_POLICY_MIN(NLA_U32, 1),
 };
 
 static int knod_link_validate(struct nlattr *tb[], struct nlattr *data[],
@@ -282,7 +283,8 @@ static int knod_link_new(struct net_device *dev,
 	err = register_netdevice(dev);
 	if (err)
 		goto unlock;
-	err = knod_dev_attach(lower, accel, dev);
+	err = knod_dev_attach(lower, accel, dev,
+			      nla_get_u32_default(data[IFLA_KNOD_CUS], 0));
 	if (err) {
 		NL_SET_ERR_MSG(extack, "the GPU would not attach to the NIC");
 		goto unregister;
@@ -341,7 +343,8 @@ static void knod_link_del(struct net_device *dev, struct list_head *head)
 
 static size_t knod_link_get_size(const struct net_device *dev)
 {
-	return nla_total_size(sizeof(u32));	/* IFLA_KNOD_ID */
+	return nla_total_size(sizeof(u32)) +	/* IFLA_KNOD_ID */
+	       nla_total_size(sizeof(u32));	/* IFLA_KNOD_CUS */
 }
 
 static int knod_link_fill_info(struct sk_buff *skb,
@@ -350,7 +353,8 @@ static int knod_link_fill_info(struct sk_buff *skb,
 	struct knod_link *kl = netdev_priv(dev);
 	struct knod_dev *knodev = READ_ONCE(kl->knodev);
 
-	if (knodev && nla_put_u32(skb, IFLA_KNOD_ID, knodev->accel->id))
+	if (knodev && (nla_put_u32(skb, IFLA_KNOD_ID, knodev->accel->id) ||
+		       nla_put_u32(skb, IFLA_KNOD_CUS, knodev->cus)))
 		return -EMSGSIZE;
 	return 0;
 }

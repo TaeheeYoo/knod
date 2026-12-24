@@ -23,7 +23,7 @@ static inline bool knod_nic_hands_queues(struct net_device *dev)
 struct knod_dev *knod_dev_lookup(struct net_device *dev);
 struct knod_accel *knod_accel_lookup(int id);
 int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
-		    struct net_device *upper);
+		    struct net_device *upper, u32 cus);
 int knod_dev_detach(struct knod_dev *knodev);
 
 #if IS_ENABLED(CONFIG_XFRM_OFFLOAD)

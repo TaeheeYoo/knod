@@ -2651,9 +2651,9 @@ int knod_gda_activate(struct knod *knod)
 			min_t(u32, KNOD_SPSC_MAX, num_possible_cpus()));
 		goto err_free;
 	}
-	if (!g->nr_queues || g->nr_queues > knod->cu_count) {
+	if (!g->nr_queues || g->nr_queues > (knod->cus ?: knod->cu_count)) {
 		pr_warn("knod: %d RX queues for %d CUs, one persistent workgroup each\n",
-			g->nr_queues, knod->cu_count);
+			g->nr_queues, knod->cus ?: knod->cu_count);
 		goto err_free;
 	}
 	/* The NIC's format, which the kernel must know before it looks for

@@ -179,6 +179,10 @@ struct knod_dev {
 	void *priv;
 	struct knod_accel_xdp xdp;
 	struct knod_accel_ipsec_ops *ipsec_ops;
+	/* The GPU's CUs this NIC's queues run on: asked for at attach, none
+	 * for what the other NICs on the GPU left; then those it was given.
+	 */
+	u32 cus;
 	/* per-queue priv data */
 	struct knod_work_priv *wpriv;
 	bool started;

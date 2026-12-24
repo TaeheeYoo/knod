@@ -2164,6 +2164,103 @@ static void knod_owner_drop(int render_idx, bool standalone)
 }
 
 /*
+ * The CUs of each GPU its NICs have taken, by the bit of KFD's CU mask: a
+ * bit is a CU, spread over the shader engines by KFD as the bits go up, and
+ * with WGPs two of them at once.  Under knod_owner_lock.
+ */
+#define KNOD_MAX_CUS	512
+static unsigned long *knod_cus_held[KNOD_MAX_GPUS];
+
+/* @want of the GPU's CUs for @knod, the rest of them for none. */
+static int knod_cus_take(struct knod *knod, u32 want)
+{
+	struct kfd_node *node = knod->process->pdds[0]->dev;
+	u32 step = KFD_GC_VERSION(node) >= IP_VERSION(10, 0, 0) ? 2 : 1;
+	u32 total, avail, i, n = 0;
+	unsigned long *held;
+	int err = 0;
+
+	total = min_t(u32, node->adev->gfx.cu_info.number /
+			   node->kfd->num_nodes, KNOD_MAX_CUS);
+	knod->cu_mask = bitmap_zalloc(total, GFP_KERNEL);
+	if (!knod->cu_mask)
+		return -ENOMEM;
+	mutex_lock(&knod_owner_lock);
+	held = knod_cus_held[knod->render_idx];
+	if (!held) {
+		held = bitmap_zalloc(KNOD_MAX_CUS, GFP_KERNEL);
+		if (!held) {
+			err = -ENOMEM;
+			goto out;
+		}
+		knod_cus_held[knod->render_idx] = held;
+	}
+	avail = total - bitmap_weight(held, total);
+	want = want ? round_up(want, step) : avail;
+	if (!want || want > avail) {
+		pr_err("knod: %u CUs asked for, %u of the GPU's %u free\n",
+		       want, avail, total);
+		err = -ENOSPC;
+		goto out;
+	}
+	for (i = 0; i + step <= total && n < want; i += step) {
+		if (test_bit(i, held) || test_bit(i + step - 1, held))
+			continue;
+		bitmap_set(knod->cu_mask, i, step);
+		n += step;
+	}
+	bitmap_or(held, held, knod->cu_mask, total);
+	knod->cus = n;
+	knod->cu_total = total;
+out:
+	mutex_unlock(&knod_owner_lock);
+	if (err) {
+		bitmap_free(knod->cu_mask);
+		knod->cu_mask = NULL;
+	}
+	return err;
+}
+
+static void knod_cus_drop(struct knod *knod)
+{
+	if (!knod->cu_mask)
+		return;
+	mutex_lock(&knod_owner_lock);
+	bitmap_andnot(knod_cus_held[knod->render_idx],
+		      knod_cus_held[knod->render_idx], knod->cu_mask,
+		      knod->cu_total);
+	mutex_unlock(&knod_owner_lock);
+	bitmap_free(knod->cu_mask);
+	knod->cu_mask = NULL;
+	knod->cus = 0;
+}
+
+/* Every queue of @knod's onto its CUs; with all of the GPU's, as they are. */
+static int knod_cus_apply(struct knod *knod)
+{
+	struct kfd_process *p = knod->process;
+	struct mqd_update_info minfo = {};
+	int i, err = 0;
+
+	if (knod->cus == knod->cu_total)
+		return 0;
+	minfo.cu_mask.count = knod->cu_total;
+	minfo.cu_mask.ptr = kcalloc(BITS_TO_U32(knod->cu_total), sizeof(u32),
+				    GFP_KERNEL);
+	if (!minfo.cu_mask.ptr)
+		return -ENOMEM;
+	bitmap_to_arr32(minfo.cu_mask.ptr, knod->cu_mask, knod->cu_total);
+	mutex_lock(&p->mutex);
+	for (i = 0; i < knod->queue_cnt && !err; i++)
+		if (knod->aql_queue_created[i])
+			err = pqm_update_mqd(&p->pqm, knod->aql_queue_id[i],
+					     &minfo);
+	mutex_unlock(&p->mutex);
+	kfree(minfo.cu_mask.ptr);
+	return err;
+}
+
+/*
  * A knod context on the GPU of render node @render_idx (128 for
  * /dev/dri/renderD128) with no NIC: its process, @queue_cnt AQL
  * queues, memory and core blob, for a user of the GPU alone.  No NIC can be
@@ -2241,12 +2338,29 @@ static int knod_attach(struct knod_dev *knodev)
 	}
 	knod->render_idx = render_idx;
 
+	/* The link's share of the GPU's CUs, or what the other links left. */
+	err = knod_cus_take(knod, knodev->cus);
+	if (!err) {
+		err = knod_cus_apply(knod);
+		if (err) {
+			pr_err("knod: queues not put on their CUs: %d\n", err);
+			knod_cus_drop(knod);
+		}
+	}
+	if (err) {
+		knod_release_ctx(knod);
+		knod_owner_drop(render_idx, false);
+		return err;
+	}
+	knodev->cus = knod->cus;
+
 	/* Awake while attached: a dma-buf attached to a suspended GPU gets no
 	 * P2P, and its buffer is pinned in GTT.
 	 */
 	adev = knod->process->pdds[0]->dev->adev;
 	err = knod_agp_check(adev);
 	if (err) {
+		knod_cus_drop(knod);
 		knod_release_ctx(knod);
 		knod_owner_drop(render_idx, false);
 		return err;
@@ -2254,6 +2368,7 @@ static int knod_attach(struct knod_dev *knodev)
 	err = pm_runtime_resume_and_get(adev_to_drm(adev)->dev);
 	if (err) {
 		pr_err("knod: GPU did not resume: %d\n", err);
+		knod_cus_drop(knod);
 		knod_release_ctx(knod);
 		knod_owner_drop(render_idx, false);
 		return err;
@@ -2344,6 +2459,7 @@ static void knod_detach(struct knod_dev *knodev)
 	struct amdgpu_device *adev = knod->process->pdds[0]->dev->adev;
 	int render_idx = knod->render_idx;
 
+	knod_cus_drop(knod);
 	knod_release_ctx(knod);
 	WRITE_ONCE(knodev->priv, NULL);
 

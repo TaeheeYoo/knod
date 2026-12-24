@@ -536,7 +536,7 @@ static void knod_pass_detach(struct knod_dev *knodev)
  * NIC need do is hand its queues over, which the accel binds them for.
  */
 int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
-		    struct net_device *upper)
+		    struct net_device *upper, u32 cus)
 {
 	struct knod_dev *knodev;
 	int err, i;
@@ -558,6 +558,7 @@ int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
 	knodev->accel = accel;
 	knodev->netdev = dev;
 	knodev->upper = upper;
+	knodev->cus = cus;
 	knodev->accel_ops = accel->accel_ops;
 	mutex_init(&knodev->lock);
 

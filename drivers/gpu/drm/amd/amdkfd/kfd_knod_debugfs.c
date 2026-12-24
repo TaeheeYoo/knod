@@ -778,6 +778,8 @@ static int knod_gda_stats_show(struct seq_file *s, void *unused)
 		full += readq((void __iomem *)&pm->control.gda[q].tx_full);
 	}
 	seq_printf(s, "queues:              %d\n", g->nr_queues);
+	seq_printf(s, "cus:                 %u of %u\n", g->knod->cus,
+		   g->knod->cu_total);
 	seq_printf(s, "nic format:          %s\n",
 		   knod_gda_fmt_name(g->fmt));
 	seq_printf(s, "workgroup_size:      %u\n", g->wg_size);

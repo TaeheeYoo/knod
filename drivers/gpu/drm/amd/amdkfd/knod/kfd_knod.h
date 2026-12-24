@@ -206,6 +206,12 @@ struct knod {
 	u32 lds_size;
 	int igpu;
 	int render_idx;		/* the GPU's, which knod_owner_*() count by */
+	/* The GPU's CUs a NIC's knod runs on, of cu_total, by the bit KFD's
+	 * CU mask gives each: all of them, or the link's share (cus).
+	 */
+	u32 cus;
+	u32 cu_total;
+	unsigned long *cu_mask;
 	int isa_version;
 	/* maj * 10000 + min * 100 + step, which is how LLVM spells a target:
 	 * 100300 is gfx1030.  Only the debugfs dumps use it, so that what they

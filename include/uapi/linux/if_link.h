@@ -2080,6 +2080,7 @@ enum {
 enum {
 	IFLA_KNOD_UNSPEC,
 	IFLA_KNOD_ID,		/* u32: the GPU's knod id */
+	IFLA_KNOD_CUS,		/* u32: the GPU's CUs the link runs on */
 	__IFLA_KNOD_MAX,
 };
 
