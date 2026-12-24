@@ -293,6 +293,12 @@ struct knod_insn_meta {
 	u8 exec_save_sreg;
 	/* where EXEC is restored */
 	struct knod_insn_meta *merge_point;
+	/* The next instruction a lane can come back in at, NULL for the
+	 * epilogue, and the s_cbranch_execz to it after this one's code, or
+	 * -1: with EXEC empty, nothing between needs to run.
+	 */
+	struct knod_insn_meta *skip_to;
+	s16 skip_insn;
 
 	struct knod_bpf_reg_state sreg;
 	struct knod_bpf_reg_state dreg;
