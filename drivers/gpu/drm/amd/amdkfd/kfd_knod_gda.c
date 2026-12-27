@@ -2600,7 +2600,7 @@ const char *knod_gda_fmt_name(u32 fmt)
  */
 int knod_gda_activate(struct knod *knod)
 {
-	struct knod_dev *knodev = knod->accel->knodev;
+	struct knod_dev *knodev = knod->knodev;
 	struct knod_blob_callee engine;
 	struct netlink_ext_ack extack = {};
 	struct net_dmq_layout layout;

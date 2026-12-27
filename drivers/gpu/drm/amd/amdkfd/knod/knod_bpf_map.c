@@ -142,7 +142,7 @@ static int __knod_bpf_map_alloc(struct knod_dev *knodev,
 				struct bpf_offloaded_map *offmap)
 {
 	struct knod_bpf_priv *priv =
-		(struct knod_bpf_priv *)knodev->accel->xdp.priv;
+		(struct knod_bpf_priv *)knodev->xdp.priv;
 	struct knod_mem *mem, *queue_mem, *hash_elems_mem, *gc_mem;
 	int order, size, queue_size, i, value_size, nents, err;
 	int n_instances = 1;
@@ -332,7 +332,7 @@ static int __knod_bpf_map_alloc(struct knod_dev *knodev,
 	knod_bpf_gpu_mem_fence(priv);
 
 	mutex_lock(&knodev->lock);
-	list_add(&knod_map->list, &knodev->accel->xdp.bound_maps);
+	list_add(&knod_map->list, &knodev->xdp.bound_maps);
 	mutex_unlock(&knodev->lock);
 	return 0;
 
@@ -356,7 +356,7 @@ void knod_bpf_map_setup(struct bpf_prog *prog)
 	struct knod_mem *mem;
 
 	mutex_lock(&knodev->lock);
-	list_for_each_entry(knod_map, &knodev->accel->xdp.bound_maps, list) {
+	list_for_each_entry(knod_map, &knodev->xdp.bound_maps, list) {
 		mem = knod_map->mem;
 		map = mem->kaddr;
 		map->id = knod_map->offmap->map.id;
@@ -817,7 +817,7 @@ void knod_bpf_map_free(struct knod_dev *knodev,
 		       struct bpf_offloaded_map *offmap)
 {
 	struct knod_bpf_map *knod_map = offmap->dev_priv;
-	struct knod_bpf_priv *priv = knodev->accel->xdp.priv;
+	struct knod_bpf_priv *priv = knodev->xdp.priv;
 
 	if (!knod_map)
 		return;
@@ -1044,7 +1044,7 @@ static int __knod_bpf_map_update_elem(struct bpf_offloaded_map *offmap,
 		ret = -ENOENT;
 
 		mutex_lock(&knodev->lock);
-		list_for_each_entry(knod_map, &knodev->accel->xdp.bound_maps,
+		list_for_each_entry(knod_map, &knodev->xdp.bound_maps,
 				    list) {
 			if (knod_map->knod_map_obj == knod_map_obj) {
 				mutex_unlock(&knodev->lock);
@@ -1141,7 +1141,7 @@ static bool knod_bpf_maps_may_need_maintenance(struct knod_bpf_priv *priv)
 	if (!READ_ONCE(priv->gpu_map_gc_possible))
 		goto out;
 
-	list_for_each_entry(knod_map, &knodev->accel->xdp.bound_maps, list) {
+	list_for_each_entry(knod_map, &knodev->xdp.bound_maps, list) {
 		if (knod_bpf_map_type_hash(knod_map->knod_map_obj->map_type)) {
 			pending = true;
 			break;
@@ -1163,7 +1163,7 @@ static int knod_bpf_maps_visibility(struct knod_bpf_priv *priv,
 	 * so both lists remain stable while it holds the engine's op lock.
 	 */
 	mutex_lock(&knodev->lock);
-	list_for_each_entry(knod_map, &knodev->accel->xdp.bound_maps, list) {
+	list_for_each_entry(knod_map, &knodev->xdp.bound_maps, list) {
 		err = knod_bpf_map_visibility(knod_map, writeback);
 		if (err)
 			goto out;
@@ -1185,7 +1185,7 @@ static void knod_bpf_maps_tick(struct knod_bpf_priv *priv)
 	LIST_HEAD(reap);
 
 	mutex_lock(&knodev->lock);
-	list_for_each_entry(knod_map, &knodev->accel->xdp.bound_maps, list) {
+	list_for_each_entry(knod_map, &knodev->xdp.bound_maps, list) {
 		if (knod_bpf_map_type_hash(knod_map->knod_map_obj->map_type))
 			priv->map_gc_elements +=
 				knod_bpf_map_gc_process(knod_map);
