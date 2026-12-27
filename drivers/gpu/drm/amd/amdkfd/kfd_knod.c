@@ -2212,6 +2212,8 @@ static int knod_cus_take(struct knod *knod, u32 want)
 	bitmap_or(held, held, knod->cu_mask, total);
 	knod->cus = n;
 	knod->cu_total = total;
+	/* What the engine and the crypto pool are sized for. */
+	knod->cu_count = n;
 out:
 	mutex_unlock(&knod_owner_lock);
 	if (err) {
