@@ -525,8 +525,8 @@ struct knod_bpf_priv {
 	 */
 	struct knod_blob blob;
 	/* The engine an ordered program runs behind, out of @blob. */
-	struct knod_gda_engine ordered_engine;
-	/* KNOD_BLOB_GDA_GATE, which an ordered program calls. */
+	struct knod_gde_engine ordered_engine;
+	/* KNOD_BLOB_GDE_GATE, which an ordered program calls. */
 	const u32 *gate_code;
 	u32 gate_size;
 };

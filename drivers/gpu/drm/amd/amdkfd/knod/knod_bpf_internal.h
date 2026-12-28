@@ -35,7 +35,7 @@ static_assert(sizeof(struct knod_bpf_subparam_obj) ==
 /*+--------+------------+---------+---------+-----------+-----------+-----------+
  *| v0-v63 | v64-v85    | v86-v96 | v97-v99 | v100-v103 | v104-v139 | v140-v155 |
  *+--------+------------+---------+---------+-----------+-----------+-----------+
- *| CALLS  | BPF r0-r10 |   PRO   |   LDS   | GDA, RANK |    TMP    |   SNAP    |
+ *| CALLS  | BPF r0-r10 |   PRO   |   LDS   | GDE, RANK |    TMP    |   SNAP    |
  *+--------+------------+---------+---------+-----------+-----------+-----------+
  * Below KNOD_BLOB_JIT_VREG (v64) is what a blob routine may destroy, so
  * nothing lives across a BPF instruction there: a call's arguments go there,
@@ -93,7 +93,7 @@ static_assert(sizeof(struct knod_bpf_subparam_obj) ==
 #define KNOD_AMDGPU_TMP_VREG_MAX	KNOD_AMDGPU_TMP_VREG17_HI
 static_assert(KNOD_BPF_VREG(BPF_REG_FP) == KNOD_BLOB_BPF_VREG(BPF_REG_FP));
 static_assert(KNOD_AMDGPU_TMP_VREG_BASE >=
-	      KNOD_BLOB_PRO_GDA_VREG + KNOD_BLOB_PRO_GDA_VREGS);
+	      KNOD_BLOB_PRO_GDE_VREG + KNOD_BLOB_PRO_GDE_VREGS);
 /* What the engine leaves the program. */
 #define KNOD_AMDGPU_OFF_VREG		KNOD_BLOB_PRO_OFF_VREG
 #define KNOD_AMDGPU_CTX_VREG_LO		KNOD_BLOB_PRO_CTX_VREG
@@ -137,10 +137,10 @@ static_assert(KNOD_BLOB_PRO_PAGE_BASE_VREG + 1 < KNOD_AMDGPU_RDNA_LDS_VREG0);
 /* A call's arguments: the descriptor, the key and the value. */
 static_assert(2 + KNOD_BLOB_KEY_CHUNKS_MAX + KNOD_BLOB_VALUE_CHUNKS_MAX <=
 	      KNOD_BLOB_JIT_VREG);
-static_assert(KNOD_AMDGPU_RDNA_LDS_VREG0 + 2 < KNOD_BLOB_PRO_GDA_VREG);
+static_assert(KNOD_AMDGPU_RDNA_LDS_VREG0 + 2 < KNOD_BLOB_PRO_GDE_VREG);
 static_assert(KNOD_BPF_VGPR_COUNT <= 256);
 /* What the engine's descriptor declares for every kernel it runs. */
-static_assert(KNOD_BPF_VGPR_COUNT == KNOD_GDA_VGPR_COUNT);
+static_assert(KNOD_BPF_VGPR_COUNT == KNOD_GDE_VGPR_COUNT);
 
 static inline unsigned int knod_bpf_lds_vreg(const struct knod_bpf_priv *priv,
 					     unsigned int reg)

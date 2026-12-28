@@ -162,10 +162,10 @@ static inline const char *knod_blob_kind_name(u32 kind)
 		[KNOD_BLOB_LOOKUP_PERCPU_HASH]	 = "percpu hash lookup",
 		[KNOD_BLOB_UPDATE_PERCPU_HASH]	 = "percpu hash update",
 		[KNOD_BLOB_DELETE_PERCPU_HASH]	 = "percpu hash delete",
-		[KNOD_BLOB_GDA_RX_KERNEL]	 = "receive program",
-		[KNOD_BLOB_GDA_ENGINE]		 = "engine",
-		[KNOD_BLOB_GDA_ENGINE_ORDERED]	 = "ordered engine",
-		[KNOD_BLOB_GDA_GATE]		 = "order gate",
+		[KNOD_BLOB_GDE_RX_KERNEL]	 = "receive program",
+		[KNOD_BLOB_GDE_ENGINE]		 = "engine",
+		[KNOD_BLOB_GDE_ENGINE_ORDERED]	 = "ordered engine",
+		[KNOD_BLOB_GDE_GATE]		 = "order gate",
 		[KNOD_BLOB_XDP_ADJUST_HEAD]	 = "xdp_adjust_head",
 		[KNOD_BLOB_XDP_ADJUST_TAIL]	 = "xdp_adjust_tail",
 		[KNOD_BLOB_DIV32]		 = "div32",
@@ -232,16 +232,16 @@ struct knod {
 	u64 limit_addr;
 	struct mutex lock;
 	struct hsa_event *event;
-	struct knod_mem *kernel;	/* the GDA shader's code */
+	struct knod_mem *kernel;	/* the GDE shader's code */
 	struct knod_mem *mailbox;
 	/* packet data path buf */
 	struct knod_mem **buf;
-	/* GDA: per-channel ring buffers the NIC builds its queues in and the
-	 * shader runs (KNOD_GDA_* layout).  Uncached, so the NIC's CQEs are
+	/* GDE: per-channel ring buffers the NIC builds its queues in and the
+	 * shader runs (KNOD_GDE_* layout).  Uncached, so the NIC's CQEs are
 	 * what the shader reads, and the shader's WQEs and doorbell records
 	 * are in memory, not in the GPU's L2, when the NIC reads them.
 	 */
-	struct knod_mem **gda_rx;
+	struct knod_mem **gde_rx;
 
 	u32 signal_eid;
 	u32 completion_eid;
@@ -260,10 +260,10 @@ struct knod {
 	/* The NIC this context runs, none for a standalone user's. */
 	struct knod_dev *knodev;
 	struct dentry *debug_dir;
-	/* The GDA engine running the NIC's rings for this accel: with no
+	/* The GDE engine running the NIC's rings for this accel: with no
 	 * program it passes every packet.  NULL until activated.
 	 */
-	struct knod_gda *gda;
+	struct knod_gde *gde;
 	struct knod_ipsec *ipsec;	/* while esp-hw-offload is on */
 	bool bpf_on;		/* knod_bpf's state up, programs offloadable */
 	/* The core blob, kept for the engine's receive kernel. */
@@ -271,7 +271,7 @@ struct knod {
 };
 
 /*
- * The GDA engine: a persistent shader, one workgroup per queue, that runs the
+ * The GDE engine: a persistent shader, one workgroup per queue, that runs the
  * NIC's receive rings, its XDP SQ and the hand-off of packets to the host,
  * with whatever code is installed between the rings' prologue and epilogue -
  * the receive kernel, which passes everything, or a BPF program.  The core
@@ -283,26 +283,26 @@ struct knod {
  * map, the engine's state at the top of it, and past that the BPF JIT's
  * temporaries, which the JIT checks end here.
  */
-#define KNOD_GDA_VGPR_COUNT	156
-static_assert(KNOD_BLOB_PRO_GDA_VREG + KNOD_BLOB_PRO_GDA_VREGS <=
-	      KNOD_GDA_VGPR_COUNT);
+#define KNOD_GDE_VGPR_COUNT	156
+static_assert(KNOD_BLOB_PRO_GDE_VREG + KNOD_BLOB_PRO_GDE_VREGS <=
+	      KNOD_GDE_VGPR_COUNT);
 
-enum knod_gda_stop_reason {
-	KNOD_GDA_STOP_SHUTDOWN,
-	KNOD_GDA_STOP_PROGRAM,
-	KNOD_GDA_STOP_REASON_MAX,
+enum knod_gde_stop_reason {
+	KNOD_GDE_STOP_SHUTDOWN,
+	KNOD_GDE_STOP_PROGRAM,
+	KNOD_GDE_STOP_REASON_MAX,
 };
 
-enum knod_gda_pause_reason {
-	KNOD_GDA_PAUSE_PROGRAM,
-	KNOD_GDA_PAUSE_HOST_MAP,
-	KNOD_GDA_PAUSE_MAP_GC,
-	KNOD_GDA_PAUSE_IPSEC_SA,
-	KNOD_GDA_PAUSE_REASON_MAX,
+enum knod_gde_pause_reason {
+	KNOD_GDE_PAUSE_PROGRAM,
+	KNOD_GDE_PAUSE_HOST_MAP,
+	KNOD_GDE_PAUSE_MAP_GC,
+	KNOD_GDE_PAUSE_IPSEC_SA,
+	KNOD_GDE_PAUSE_REASON_MAX,
 };
 
 /* What runs a queue's rings and calls the program after it. */
-struct knod_gda_engine {
+struct knod_gde_engine {
 	const void *code;
 	u32 size;
 	u32 call;		/* where its offset to the program goes */
@@ -310,14 +310,14 @@ struct knod_gda_engine {
 };
 
 /* What a feature running code in the engine wants from its worker. */
-struct knod_gda_client {
+struct knod_gde_client {
 	/* Every loop of the worker, with nothing held: map GC and the like. */
 	void (*tick)(void *ctx);
 };
 
 #define KNOD_HTX_SDMA_RINGS	8
 
-struct knod_gda {
+struct knod_gde {
 	struct knod *knod;
 	struct knod_dev *knodev;
 	struct list_head hdp_link;
@@ -394,7 +394,7 @@ struct knod_gda {
 	 */
 	bool want;
 	struct work_struct restart;
-	struct knod_gda_queue {
+	struct knod_gde_queue {
 		struct net_dmq_info info;
 		bool up;
 	} q[KNOD_SPSC_MAX];
@@ -421,8 +421,8 @@ struct knod_gda {
 	/* The engine at the slot's entry - the core's, or the one the
 	 * program came with - and the core's.
 	 */
-	struct knod_gda_engine engine;
-	struct knod_gda_engine core_engine;
+	struct knod_gde_engine engine;
+	struct knod_gde_engine core_engine;
 	/* The feature whose claim the engine calls on what passes, behind
 	 * the program in the slot, its offset there; NULL, none.
 	 */
@@ -447,12 +447,12 @@ struct knod_gda {
 
 	bool running;
 	u64 launches, stops;
-	u64 stop_reasons[KNOD_GDA_STOP_REASON_MAX];
+	u64 stop_reasons[KNOD_GDE_STOP_REASON_MAX];
 	u32 park_value, park_seq;
 
 	struct task_struct *worker;
 	struct mutex client_lock;	/* held across a tick */
-	const struct knod_gda_client *client;
+	const struct knod_gde_client *client;
 	void *client_ctx;
 
 	/* Code and map changes: one at a time, with the queues parked. */
@@ -465,32 +465,32 @@ struct knod_gda {
 	bool pause_requested;
 	u64 pause_request, pause_ack;
 	u64 pause_requests, pause_acks;
-	u64 pause_reasons[KNOD_GDA_PAUSE_REASON_MAX];
+	u64 pause_reasons[KNOD_GDE_PAUSE_REASON_MAX];
 };
 
-int knod_gda_install(struct knod *knod, const void *code, u32 size,
+int knod_gde_install(struct knod *knod, const void *code, u32 size,
 		     u32 lds_bytes, bool needs_clock,
-		     const struct knod_gda_engine *engine);
-int knod_gda_install_default(struct knod *knod);
-int knod_gda_set_claim(struct knod *knod, const void *claim, u32 size);
-void knod_gda_mark_fault(struct knod *knod);
-int knod_gda_pause(struct knod *knod, enum knod_gda_pause_reason reason);
+		     const struct knod_gde_engine *engine);
+int knod_gde_install_default(struct knod *knod);
+int knod_gde_set_claim(struct knod *knod, const void *claim, u32 size);
+void knod_gde_mark_fault(struct knod *knod);
+int knod_gde_pause(struct knod *knod, enum knod_gde_pause_reason reason);
 int knod_ipsec_activate(struct knod *knod);
 void knod_ipsec_deactivate(struct knod *knod);
 bool knod_ipsec_busy(struct knod *knod);
 extern struct knod_accel_ipsec_ops knod_ipsec_accel_ops;
-void knod_gda_resume(struct knod *knod);
-void knod_gda_leave_paused(struct knod *knod);
-bool knod_gda_op_trylock(struct knod *knod);
-void knod_gda_op_unlock(struct knod *knod);
-int knod_gda_park(struct knod *knod);
-void knod_gda_unpark(struct knod *knod);
-void knod_gda_set_client(struct knod *knod,
-			 const struct knod_gda_client *client, void *ctx);
+void knod_gde_resume(struct knod *knod);
+void knod_gde_leave_paused(struct knod *knod);
+bool knod_gde_op_trylock(struct knod *knod);
+void knod_gde_op_unlock(struct knod *knod);
+int knod_gde_park(struct knod *knod);
+void knod_gde_unpark(struct knod *knod);
+void knod_gde_set_client(struct knod *knod,
+			 const struct knod_gde_client *client, void *ctx);
 
 /* The core's side: attach and interface up/down. */
-int knod_gda_activate(struct knod *knod);
-void knod_gda_deactivate(struct knod *knod);
+int knod_gde_activate(struct knod *knod);
+void knod_gde_deactivate(struct knod *knod);
 /*
  * What the engine is to do with a host frame: its ring entry's flags and
  * second word, and for a GSO one (KNOD_PERSIST_HTX_GSO), its headers' length
@@ -501,7 +501,7 @@ struct knod_htx_desc {
 	u16 hdr;
 	u8 icv;
 };
-void knod_gda_xmit_skb(struct knod_gda *g, u32 q, struct sk_buff *skb,
+void knod_gde_xmit_skb(struct knod_gde *g, u32 q, struct sk_buff *skb,
 		       const struct knod_htx_desc *d);
 
 /* Host memory through the AGP aperture, by the kernel's SDMA (kfd_knod_agp.c). */
@@ -545,9 +545,9 @@ void knod_ksdma_entities_fini(struct drm_sched_entity *ent, int n);
 void knod_ksdma_abort(struct knod_ksdma_batch *b);
 int knod_agp_show(struct seq_file *s, struct amdgpu_device *adev);
 int knod_agp_sdma_bench(struct seq_file *s, struct amdgpu_device *adev);
-void knod_gda_start(struct knod *knod);
-void knod_gda_stop(struct knod *knod);
-void knod_gda_run(struct knod *knod, bool on);
+void knod_gde_start(struct knod *knod);
+void knod_gde_stop(struct knod *knod);
+void knod_gde_run(struct knod *knod, bool on);
 
 struct knod_dispatch_params {
 	u16 workgroup_size_x;
@@ -655,8 +655,8 @@ int knod_persist_probe(struct seq_file *s, struct knod *knod,
 void knod_ctx_debugfs_init(struct knod *knod, struct drm_minor *minor,
 			   struct knod_dev *knodev);
 void knod_ctx_debugfs_exit(struct knod *knod);
-void knod_gda_debugfs_init(struct knod *knod, struct knod_gda *g);
-void knod_gda_debugfs_exit(struct knod *knod, struct knod_gda *g);
+void knod_gde_debugfs_init(struct knod *knod, struct knod_gde *g);
+void knod_gde_debugfs_exit(struct knod *knod, struct knod_gde *g);
 int knod_kernel_install(struct knod *knod, const void *code, u32 size);
 void knod_hdp_flush(struct knod *knod);
 void knod_accel_xdp_register(struct knod_accel_xdp_ops *xdp_ops);
@@ -665,28 +665,28 @@ void knod_request_queue_cnt(int n);
 /* The NIC's largest XDP SQ: 2^13 WQE basic blocks of 64 bytes. */
 /*
  * The layout of a queue's ring buffer, which the engine reads at these places
- * and the NIC is told to build its rings in (see knod_gda_bind()): the
+ * and the NIC is told to build its rings in (see knod_gde_bind()): the
  * doorbell records first, then the RQ, its CQ, the XDP SQ's CQ, the engine's
  * own books, and the XDP SQ.  Sized for the largest rings the NIC builds.
  */
-#define KNOD_GDA_DB_OFF		0
-#define KNOD_GDA_RQ_DB		0	/* RQ doorbell record: producer count */
-#define KNOD_GDA_CQ_DB		64	/* CQ doorbell record: consumer index */
-#define KNOD_GDA_SQ_DB		128	/* XDP SQ doorbell record */
-#define KNOD_GDA_TX_CQ_DB	192	/* its CQ's doorbell record */
-#define KNOD_GDA_RQ_OFF		4096
-#define KNOD_GDA_RQ_BYTES	(8192 * 64)
-#define KNOD_GDA_CQ_OFF		(KNOD_GDA_RQ_OFF + KNOD_GDA_RQ_BYTES)
-#define KNOD_GDA_CQ_BYTES	(8192 * 64)
-#define KNOD_GDA_TX_CQ_OFF	(KNOD_GDA_CQ_OFF + KNOD_GDA_CQ_BYTES)
-#define KNOD_GDA_TX_CQ_BYTES	(8192 * 64)
+#define KNOD_GDE_DB_OFF		0
+#define KNOD_GDE_RQ_DB		0	/* RQ doorbell record: producer count */
+#define KNOD_GDE_CQ_DB		64	/* CQ doorbell record: consumer index */
+#define KNOD_GDE_SQ_DB		128	/* XDP SQ doorbell record */
+#define KNOD_GDE_TX_CQ_DB	192	/* its CQ's doorbell record */
+#define KNOD_GDE_RQ_OFF		4096
+#define KNOD_GDE_RQ_BYTES	(8192 * 64)
+#define KNOD_GDE_CQ_OFF		(KNOD_GDE_RQ_OFF + KNOD_GDE_RQ_BYTES)
+#define KNOD_GDE_CQ_BYTES	(8192 * 64)
+#define KNOD_GDE_TX_CQ_OFF	(KNOD_GDE_CQ_OFF + KNOD_GDE_CQ_BYTES)
+#define KNOD_GDE_TX_CQ_BYTES	(8192 * 64)
 /* Not the NIC's: which RQ position each round's first XDP_TX came in on. */
-#define KNOD_GDA_RQPOS_OFF	(KNOD_GDA_TX_CQ_OFF + KNOD_GDA_TX_CQ_BYTES)
-#define KNOD_GDA_RQPOS_BYTES	(8192 * 4)
-#define KNOD_GDA_BYTES		(KNOD_GDA_RQPOS_OFF + KNOD_GDA_RQPOS_BYTES)
-#define KNOD_GDA_SQ_OFF		KNOD_GDA_BYTES
-#define KNOD_GDA_SQ_BYTES	(64 << 13)
-#define KNOD_GDA_RING_BYTES	(KNOD_GDA_SQ_OFF + KNOD_GDA_SQ_BYTES)
+#define KNOD_GDE_RQPOS_OFF	(KNOD_GDE_TX_CQ_OFF + KNOD_GDE_TX_CQ_BYTES)
+#define KNOD_GDE_RQPOS_BYTES	(8192 * 4)
+#define KNOD_GDE_BYTES		(KNOD_GDE_RQPOS_OFF + KNOD_GDE_RQPOS_BYTES)
+#define KNOD_GDE_SQ_OFF		KNOD_GDE_BYTES
+#define KNOD_GDE_SQ_BYTES	(64 << 13)
+#define KNOD_GDE_RING_BYTES	(KNOD_GDE_SQ_OFF + KNOD_GDE_SQ_BYTES)
 
 
 struct knod_mem *knod_alloc_mem(struct knod *knod, size_t size, int flags);

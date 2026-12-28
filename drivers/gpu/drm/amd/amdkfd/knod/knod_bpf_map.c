@@ -903,7 +903,7 @@ static int knod_bpf_map_visibility(struct knod_bpf_map *knod_map,
 	 * parts.  Once a launch has occurred, retain maintenance even while the
 	 * shader is stopped because GL2 may still contain data from that lifetime.
 	 */
-	if (!READ_ONCE(priv->knod->gda->launches))
+	if (!READ_ONCE(priv->knod->gde->launches))
 		return 0;
 
 	fence = knod_sdma_gl2_maintain(priv->knod, 0, mems,
@@ -934,11 +934,11 @@ fail:
 }
 
 /* Host map state changes with the engine's queues parked; see
- * knod_gda_pause().
+ * knod_gde_pause().
  */
 static int knod_bpf_pause(struct knod_bpf_priv *priv)
 {
-	return knod_gda_pause(priv->knod, KNOD_GDA_PAUSE_HOST_MAP);
+	return knod_gde_pause(priv->knod, KNOD_GDE_PAUSE_HOST_MAP);
 }
 
 static void knod_bpf_resume(struct knod_bpf_priv *priv,
@@ -948,12 +948,12 @@ static void knod_bpf_resume(struct knod_bpf_priv *priv,
 	priv->map_visibility_fault = false;
 	if (advance_generation)
 		priv->host_map_generation++;
-	knod_gda_resume(priv->knod);
+	knod_gde_resume(priv->knod);
 }
 
 static void knod_bpf_leave_paused(struct knod_bpf_priv *priv)
 {
-	knod_gda_leave_paused(priv->knod);
+	knod_gde_leave_paused(priv->knod);
 }
 
 static int knod_bpf_map_mutation_begin(struct knod_bpf_map *knod_map)
@@ -1232,19 +1232,19 @@ void knod_bpf_tick(void *ctx)
 	 */
 	if (!READ_ONCE(priv->maps_gc_pending) ||
 	    time_before(jiffies, priv->maps_retry_at) ||
-	    !knod_gda_op_trylock(knod))
+	    !knod_gde_op_trylock(knod))
 		return;
 	old_elements = priv->map_gc_elements;
 	old_maps = priv->map_gc_maps;
 	/* Park them, or leave the free lists for another time. */
-	if (knod_gda_park(knod)) {
-		knod_gda_op_unlock(knod);
+	if (knod_gde_park(knod)) {
+		knod_gde_op_unlock(knod);
 		return;
 	}
 	pr_debug("knod_bpf: maps tick: %s, %s, %s, %s\n",
-		knod->gda->code_is_default ? "receive kernel" : "program",
-		knod->gda->running ? "running" : "stopped",
-		knod->gda->park_value ? "parked" : "not parked",
+		knod->gde->code_is_default ? "receive kernel" : "program",
+		knod->gde->running ? "running" : "stopped",
+		knod->gde->park_value ? "parked" : "not parked",
 		READ_ONCE(priv->gpu_map_gc_possible) ? "live gc" : "dead only");
 	if (!knod_bpf_maps_visibility(priv, true)) {
 		knod_bpf_maps_tick(priv);
@@ -1264,8 +1264,8 @@ void knod_bpf_tick(void *ctx)
 		 */
 		priv->maps_retry_at = jiffies + HZ / 10;
 	}
-	knod_gda_unpark(knod);
-	knod_gda_op_unlock(knod);
+	knod_gde_unpark(knod);
+	knod_gde_op_unlock(knod);
 }
 
 #define KNOD_MAP_SNAP_GL2_ALL	BIT(0)	/* write back all of GL2 first */
@@ -1335,7 +1335,7 @@ static int knod_bpf_map_snapshot(struct knod_bpf_map *knod_map, bool fresh)
 	u32 fence;
 	int err;
 
-	if (!READ_ONCE(knod->gda->launches)) {
+	if (!READ_ONCE(knod->gde->launches)) {
 		knod_map->snap_ok = false;
 		return 0;
 	}

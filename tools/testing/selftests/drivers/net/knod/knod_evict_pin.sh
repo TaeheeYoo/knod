@@ -60,8 +60,8 @@ fail_stop() {
 	exit 1
 }
 
-gda_stat() {   # gda_stat <name>: a counter from the knod gda debugfs file
-	awk -v k="$1:" '$1 == k { print $2 }' "$gda" 2>/dev/null
+gde_stat() {   # gde_stat <name>: a counter from the knod gde debugfs file
+	awk -v k="$1:" '$1 == k { print $2 }' "$gde" 2>/dev/null
 }
 
 # Wait up to <secs> for <cmd...> to succeed.
@@ -103,9 +103,9 @@ carrier_up() {
 rx_moving() {
 	local a b
 
-	a=$(gda_stat rx_packets)
+	a=$(gde_stat rx_packets)
 	sleep 0.2
-	b=$(gda_stat rx_packets)
+	b=$(gde_stat rx_packets)
 	[ -n "$b" ] && [ "$b" != "${a:-0}" ]
 }
 
@@ -146,8 +146,8 @@ fi
 
 # The knod debugfs directory comes with the accel's context, at attach.
 debug=$(knod_debug_dir) || fail_stop "knod debugfs not found after attach"
-gda="$debug/gda"
-[ -r "$gda" ] || fail_stop "$gda not found"
+gde="$debug/gde"
+[ -r "$gde" ] || fail_stop "$gde not found"
 : "${DRI:=$(amdgpu_dri "$debug")}"
 [ -r "$DRI/amdgpu_evict_vram" ] || fail_stop "amdgpu_evict_vram not found (set DRI=)"
 dri=$DRI
@@ -164,7 +164,7 @@ fi
 
 for ((i = 1; i <= ITER; i++)); do
 	knod_dmesg_mark "round $i"
-	rx=$(gda_stat rx_packets)
+	rx=$(gde_stat rx_packets)
 
 	evicted=$(cat "$dri/amdgpu_evict_vram") || fail_stop "round $i: evict vram"
 	[ "$EVICT_GTT" = 1 ] &&
@@ -172,7 +172,7 @@ for ((i = 1; i <= ITER; i++)); do
 	sleep "$DWELL"
 
 	knod_cycle_check "round $i" || fail_stop "round $i"
-	rx2=$(gda_stat rx_packets)
+	rx2=$(gde_stat rx_packets)
 	if [ "$EXPECT_TRAFFIC" = 1 ] && [ "${rx2:-0}" = "${rx:-0}" ]; then
 		fail_stop "round $i: rx_packets stuck at ${rx:-?} after eviction"
 	fi

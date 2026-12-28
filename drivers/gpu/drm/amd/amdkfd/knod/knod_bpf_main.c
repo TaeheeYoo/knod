@@ -41,10 +41,10 @@ static LIST_HEAD(priv_list);
 /* The ordered engine for the NIC's format, which the core engine was
  * checked for and found by.
  */
-static const struct knod_gda_engine *
+static const struct knod_gde_engine *
 knod_bpf_ordered_engine(struct knod_bpf_priv *priv)
 {
-	struct knod_gda *g = priv->knod->gda;
+	struct knod_gde *g = priv->knod->gde;
 	struct knod_blob_callee callee;
 
 	if (priv->ordered_engine.code)
@@ -52,11 +52,11 @@ knod_bpf_ordered_engine(struct knod_bpf_priv *priv)
 	if (!g)
 		return NULL;
 	priv->ordered_engine.code =
-		knod_blob_find_call(&priv->blob, KNOD_BLOB_GDA_ENGINE_ORDERED,
+		knod_blob_find_call(&priv->blob, KNOD_BLOB_GDE_ENGINE_ORDERED,
 				    g->fmt, &priv->ordered_engine.size,
 				    &callee);
 	priv->ordered_engine.call = callee.patch;
-	priv->ordered_engine.lds_bytes = KNOD_PERSIST_GDA_ORDER_LDS_BYTES;
+	priv->ordered_engine.lds_bytes = KNOD_PERSIST_GDE_ORDER_LDS_BYTES;
 	if (!priv->ordered_engine.code || !priv->ordered_engine.call) {
 		pr_warn("knod_bpf: blob has no ordered engine for NIC format %u\n",
 			g->fmt);
@@ -70,7 +70,7 @@ static int knod_bpf_install_kernel(struct knod_bpf_priv *priv,
 				   const struct knod_prog *knod_prog,
 				   const void *code, u32 size)
 {
-	const struct knod_gda_engine *ordered = NULL;
+	const struct knod_gde_engine *ordered = NULL;
 	int err;
 
 	if (knod_prog->ordered) {
@@ -79,7 +79,7 @@ static int knod_bpf_install_kernel(struct knod_bpf_priv *priv,
 			return -EOPNOTSUPP;
 	}
 
-	err = knod_gda_install(priv->knod, code, size, knod_prog->lds_bytes,
+	err = knod_gde_install(priv->knod, code, size, knod_prog->lds_bytes,
 			       knod_prog->uses_ktime, ordered);
 	if (err)
 		return err;
@@ -274,7 +274,7 @@ static int knod_bpf_reload_pass(struct knod_dev *knodev)
 
 	if (!priv)
 		return -ENODEV;
-	err = knod_gda_install_default(priv->knod);
+	err = knod_gde_install_default(priv->knod);
 	if (err)
 		return err;
 	priv->lds_bytes = 0;
@@ -370,7 +370,7 @@ out:
 	return err;
 }
 
-static const struct knod_gda_client knod_bpf_gda_client = {
+static const struct knod_gde_client knod_bpf_gde_client = {
 	.tick = knod_bpf_tick,
 };
 
@@ -381,8 +381,8 @@ static void knod_priv_exit(struct knod_bpf_priv *priv)
 	LIST_HEAD(reap);
 
 	/* No tick runs once this returns, nor any program of ours. */
-	knod_gda_set_client(priv->knod, NULL, NULL);
-	if (!priv->knod->gda->code_is_default)
+	knod_gde_set_client(priv->knod, NULL, NULL);
+	if (!priv->knod->gde->code_is_default)
 		knod_bpf_reload_pass(knodev);
 
 	/*
@@ -420,19 +420,19 @@ static void knod_priv_exit(struct knod_bpf_priv *priv)
 
 static int knod_priv_init(struct knod_bpf_priv *priv)
 {
-	struct knod_gda *gda = priv->knod->gda;
+	struct knod_gde *gde = priv->knod->gde;
 
 	priv->prog = NULL;
 	INIT_LIST_HEAD(&priv->dead_maps);
 	priv->maps_tick_at = jiffies + KNOD_BPF_MAPS_TICK_INTERVAL;
 	priv->maps_gc_pending = false;
 	/* The engine's geometry is what a program is built for. */
-	priv->nr_works = gda->nr_queues;
-	priv->wg_size = gda->wg_size;
+	priv->nr_works = gde->nr_queues;
+	priv->wg_size = gde->wg_size;
 	priv->prog_buf = kzalloc(KNOD_BPF_PROG_BUF_SIZE, GFP_KERNEL);
 	if (!priv->prog_buf)
 		return -ENOMEM;
-	knod_gda_set_client(priv->knod, &knod_bpf_gda_client, priv);
+	knod_gde_set_client(priv->knod, &knod_bpf_gde_client, priv);
 	return 0;
 }
 
@@ -460,7 +460,7 @@ static struct knod_bpf_priv *__knod_accel_xdp_init(struct knod_dev *knodev)
 	/* The ordered engine is the NIC format's, found once the engine has
 	 * the NIC's queues and the kernel has checked their format.
 	 */
-	priv->gate_code = knod_blob_find(&priv->blob, KNOD_BLOB_GDA_GATE, 0,
+	priv->gate_code = knod_blob_find(&priv->blob, KNOD_BLOB_GDE_GATE, 0,
 					 &priv->gate_size);
 	if (!priv->gate_code) {
 		pr_warn("knod_bpf: blob has no gate\n");
@@ -510,7 +510,7 @@ static int knod_bpf_activate(struct knod_dev *knodev)
 	/* Init refused this accel at attach (blob); it said why.  And no
 	 * engine to run a program in.
 	 */
-	if (!priv || !priv->knod->gda)
+	if (!priv || !priv->knod->gde)
 		return -ENODEV;
 
 	/*
@@ -566,7 +566,7 @@ static int knod_bpf_offload(struct knod_dev *knodev,
 	if (!prog)
 		err = knod_bpf_reload_pass(knodev);
 	if (err)
-		knod_gda_mark_fault(priv->knod);
+		knod_gde_mark_fault(priv->knod);
 
 	return err;
 }
@@ -642,7 +642,7 @@ static void knod_bpf_destroy_prog(struct bpf_prog *prog)
 	if (priv && READ_ONCE(priv->prog) == prog) {
 		WRITE_ONCE(priv->prog, NULL);
 		if (knod_bpf_reload_pass(knodev))
-			knod_gda_mark_fault(priv->knod);
+			knod_gde_mark_fault(priv->knod);
 	}
 	knod_prog_free(knod_prog);
 }

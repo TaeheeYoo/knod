@@ -2742,8 +2742,8 @@ int knod_bpf_jit(struct knod_dev *knodev,
 	}
 	knod_prog->stack_scratch = priv->knod->lds_size <
 		knod_prog->lds_bytes + (knod_prog->ordered ?
-					KNOD_PERSIST_GDA_ORDER_LDS_BYTES :
-					KNOD_PERSIST_GDA_LDS_BYTES);
+					KNOD_PERSIST_GDE_ORDER_LDS_BYTES :
+					KNOD_PERSIST_GDE_LDS_BYTES);
 	priv->stack_scratch = knod_prog->stack_scratch;
 	if (knod_prog->stack_scratch)
 		knod_prog->lds_bytes = 0;

@@ -1448,7 +1448,7 @@ const u32 *knod_blob_find(const struct knod_blob *blob, u32 kind,
 }
 EXPORT_SYMBOL(knod_blob_find);
 
-/* The core blob: the GDA engine and the program that runs when none is
+/* The core blob: the GDE engine and the program that runs when none is
  * attached.
  */
 static int knod_load_core_blob(struct knod *knod)
@@ -1705,9 +1705,9 @@ struct knod *knod_alloc_ctx(struct knod_dev *knodev, int queue_cnt, int id,
 		err = -ENOMEM;
 		goto err_free_mailbox;
 	}
-	knod->gda_rx = kmalloc_array(channels, sizeof(struct knod_mem *),
+	knod->gde_rx = kmalloc_array(channels, sizeof(struct knod_mem *),
 				     GFP_KERNEL | __GFP_ZERO);
-	if (!knod->gda_rx) {
+	if (!knod->gde_rx) {
 		kfree(knod->buf);
 		err = -ENOMEM;
 		goto err_free_mailbox;
@@ -1744,7 +1744,7 @@ struct knod *knod_alloc_ctx(struct knod_dev *knodev, int queue_cnt, int id,
 		/* A power of two: odd-sized VRAM BOs have broken mappings
 		 * before (khsa 7-page).
 		 */
-		buf = __knod_alloc_mem(knod, roundup_pow_of_two(KNOD_GDA_RING_BYTES),
+		buf = __knod_alloc_mem(knod, roundup_pow_of_two(KNOD_GDE_RING_BYTES),
 				       KFD_IOC_ALLOC_MEM_FLAGS_VRAM |
 				       KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
 				       KFD_IOC_ALLOC_MEM_FLAGS_COHERENT);
@@ -1752,7 +1752,7 @@ struct knod *knod_alloc_ctx(struct knod_dev *knodev, int queue_cnt, int id,
 			err = PTR_ERR(buf);
 			goto err_free_bufs;
 		}
-		knod->gda_rx[idx] = buf;
+		knod->gde_rx[idx] = buf;
 		if (__knod_export_dma_buf(knod, buf) ||
 		    __knod_map_kaddr(knod, buf) ||
 		    __knod_map_mem(knod, buf)) {
@@ -1763,7 +1763,7 @@ struct knod *knod_alloc_ctx(struct knod_dev *knodev, int queue_cnt, int id,
 		 * whether or not anyone has posted to it: a stale count would
 		 * send it to descriptors nobody wrote.
 		 */
-		memset(buf->kaddr + KNOD_GDA_DB_OFF, 0, PAGE_SIZE);
+		memset(buf->kaddr + KNOD_GDE_DB_OFF, 0, PAGE_SIZE);
 	}
 
 	/*
@@ -1939,10 +1939,10 @@ err_free_queues:
 		knod_destroy_one_queue(knod, idx);
 err_free_bufs:
 	for (idx = 0; idx < channels; idx++) {
-		knod_free_mem(knod, knod->gda_rx[idx]);
+		knod_free_mem(knod, knod->gde_rx[idx]);
 		knod_free_mem(knod, knod->buf[idx]);
 	}
-	kfree(knod->gda_rx);
+	kfree(knod->gde_rx);
 	kfree(knod->buf);
 err_free_mailbox:
 	knod_free_mem(knod, knod->mailbox);
@@ -1985,10 +1985,10 @@ void knod_release_ctx(struct knod *knod)
 		knod_destroy_one_queue(knod, idx);
 
 	for (idx = 0; idx < knod->channels; idx++) {
-		knod_free_mem(knod, knod->gda_rx[idx]);
+		knod_free_mem(knod, knod->gde_rx[idx]);
 		knod_free_mem(knod, knod->buf[idx]);
 	}
-	kfree(knod->gda_rx);
+	kfree(knod->gde_rx);
 	kfree(knod->buf);
 
 	knod_free_mem(knod, knod->mailbox);
@@ -2068,7 +2068,7 @@ static int knod_bpf_on(struct knod *knod)
 
 	if (knod->bpf_on || !registered_xdp_ops)
 		return 0;
-	if (!knod->gda)
+	if (!knod->gde)
 		return -ENODEV;
 	if (registered_xdp_ops->activate) {
 		err = registered_xdp_ops->activate(knodev);
@@ -2329,7 +2329,7 @@ static int knod_attach(struct knod_dev *knodev)
 		       render_idx);
 		return err;
 	}
-	/* Two at least: the GDA dispatch's, and the crypto pool's. */
+	/* Two at least: the GDE dispatch's, and the crypto pool's. */
 	q_cnt = clamp(READ_ONCE(knod_requested_queue_cnt), 2, KNOD_MAX_QUEUE_CNT);
 	knod = knod_alloc_ctx(knodev, q_cnt, render_idx,
 			      min(netdev->num_rx_queues, KNOD_SPSC_MAX));
@@ -2405,7 +2405,7 @@ static void knod_accel_attached(struct knod_dev *knodev)
 	struct knod *knod = knodev->priv;
 	int err;
 
-	err = knod_gda_activate(knod);
+	err = knod_gde_activate(knod);
 	if (err) {
 		pr_warn("knod: %s: no engine to run the NIC's rings: %d\n",
 			netdev_name(knodev->netdev), err);
@@ -2431,7 +2431,7 @@ static void knod_pre_detach(struct knod_dev *knodev)
 		WRITE_ONCE(knodev->ipsec_ops, NULL);
 	}
 	knod_bpf_off(knod);
-	knod_gda_deactivate(knod);
+	knod_gde_deactivate(knod);
 
 	if (registered_xdp_ops && registered_xdp_ops->exit)
 		registered_xdp_ops->exit(knodev);
@@ -2442,8 +2442,8 @@ static void knod_dev_start_worker(struct knod_dev *knodev)
 	struct knod *knod = knodev->priv;
 
 	/* Interface up: the engine onto the rings the NIC just built. */
-	if (knod && knod->gda)
-		knod_gda_run(knod, true);
+	if (knod && knod->gde)
+		knod_gde_run(knod, true);
 }
 
 static void knod_dev_stop_worker(struct knod_dev *knodev)
@@ -2451,8 +2451,8 @@ static void knod_dev_stop_worker(struct knod_dev *knodev)
 	struct knod *knod = knodev->priv;
 
 	/* Interface down: the shader leaves the rings where they stand. */
-	if (knod && knod->gda)
-		knod_gda_run(knod, false);
+	if (knod && knod->gde)
+		knod_gde_run(knod, false);
 }
 
 static void knod_detach(struct knod_dev *knodev)

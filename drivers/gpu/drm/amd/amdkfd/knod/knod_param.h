@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 OR MIT */
 /*
- * The parameter block the GDA engine's shader and a BPF program run against:
+ * The parameter block the GDE engine's shader and a BPF program run against:
  * a program's context, per queue what its bounds are read from, and the
  * clock.  The blob reaches it through the offsets knod_blob.h publishes.
  */
@@ -12,7 +12,7 @@
 #include "knod_persistent.h"
 
 /* Lanes per queue per round, at most. */
-#define KNOD_GDA_LANES		(64 * KNOD_PERSIST_GDA_WAVES_MAX)
+#define KNOD_GDE_LANES		(64 * KNOD_PERSIST_GDE_WAVES_MAX)
 
 struct xdp_md_obj {
 	u64 data;
@@ -43,7 +43,7 @@ struct knod_bpf_param {
 	u32 _pad;
 	u64 ktime_ns;		/* refreshed by the engine's worker */
 	struct knod_bpf_queue_desc queues[KNOD_SPSC_MAX];
-	struct knod_bpf_subparam_obj sub[KNOD_SPSC_MAX * KNOD_GDA_LANES];
+	struct knod_bpf_subparam_obj sub[KNOD_SPSC_MAX * KNOD_GDE_LANES];
 };
 
 #endif /* KNOD_PARAM_H */

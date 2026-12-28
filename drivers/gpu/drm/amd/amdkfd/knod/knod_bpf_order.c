@@ -625,7 +625,7 @@ out:
  */
 #define KNOD_BPF_SNAP_VREG		(KNOD_AMDGPU_TMP_VREG_MAX + 1)
 static_assert(KNOD_BPF_SNAP_VREG + 2 * KNOD_GATE_SNAP_REGS <=
-	      KNOD_GDA_VGPR_COUNT);
+	      KNOD_GDE_VGPR_COUNT);
 
 /* Copy what @resume_at keeps: into the keeping place, or back. */
 void knod_bpf_emit_snap(struct knod_bpf_priv *priv,
