@@ -419,6 +419,25 @@ EXPORT_SYMBOL(knod_dev_pass_kick);
  * which may fill them again.  Runs on the queue's NAPI, the one consumer.
  * Returns the entries taken, up to @budget.
  */
+/*
+ * A vknod end's XDP_TX: out of this end, so into the other end's engine, as
+ * veth's peer receives what an end sends back.
+ */
+static void knod_pair_tx(struct knod_dev *knodev, struct sk_buff *skb)
+{
+	struct knod_dev *peer = READ_ONCE(knodev->peer);
+	struct net_device *dev = knodev->netdev;
+	unsigned int len = skb->len;
+
+	if (peer && netif_carrier_ok(dev) && peer->accel_ops->pair_xmit &&
+	    peer->accel_ops->pair_xmit(peer, skb)) {
+		dev_sw_netstats_tx_add(dev, 1, len);
+		return;
+	}
+	DEV_STATS_INC(dev, tx_dropped);
+	kfree_skb(skb);
+}
+
 int knod_d2h_drain(struct knod_dev *knodev, int napi_index,
 		   struct napi_struct *napi, int budget)
 {
@@ -460,6 +479,10 @@ int knod_d2h_drain(struct knod_dev *knodev, int napi_index,
 		skb = knod_pass_skb(napi, page, off, len);
 		if (!skb)
 			continue;
+		if (v & KNOD_PASS_TX) {
+			knod_pair_tx(knodev, skb);
+			continue;
+		}
 		skb->protocol = eth_type_trans(skb, dev);
 		/* The checksums the NIC checked, not summed again: not for a
 		 * packet the accel decrypted, which they were taken over.

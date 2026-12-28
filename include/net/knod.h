@@ -48,6 +48,8 @@ static inline u32 knod_rx_bounds_encode(u32 headroom, u32 frame_size)
 #define KNOD_PASS_IPSEC_FAIL	(1 << 3)
 #define KNOD_PASS_IPSEC_CSUM	(1 << 4)	/* its inner checksum good */
 #define KNOD_PASS_IPSEC_SA(v)	(((v) >> 8) & 0xff)
+/* ...and with no NIC, a vknod end's XDP_TX, for the other end to receive. */
+#define KNOD_PASS_TX		(1 << 16)
 #define KNOD_IPSEC_SA_MAX	256
 
 /*
@@ -177,9 +179,11 @@ struct knod_dev {
 	/* The knod link over the NIC, which received packets go up. */
 	struct net_device *upper;
 	/* No NIC: @netdev is an end of a pair of knod links, its own upper,
-	 * and receives what the other end sends.
+	 * and receives what the other end sends; @peer is the other end's,
+	 * while both are attached.
 	 */
 	bool pair;
+	struct knod_dev *peer;
 
 	struct knod_accel_ops *accel_ops;
 	/* The accel driver's own, for this NIC: its context, XDP, and the

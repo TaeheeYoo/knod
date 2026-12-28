@@ -71,6 +71,7 @@ static_assert(KNOD_GDE_RQPOS_BYTES / 4 == KNOD_GDE_SQ_BYTES / 64);
 static_assert(KNOD_PERSIST_PASS_CSUM_OK == KNOD_PASS_CSUM_OK);
 static_assert(NET_DMQ_FMT_MAX <= KNOD_PERSIST_FMT_HOST);
 static_assert(KNOD_PERSIST_PASS_CSUM_INNER == KNOD_PASS_CSUM_INNER);
+static_assert(KNOD_PERSIST_PASS_TX == KNOD_PASS_TX);
 static_assert(KNOD_PERSIST_PASS_IPSEC_CSUM == KNOD_PASS_IPSEC_CSUM);
 static_assert(KNOD_PERSIST_PASS_CC + 4 <= SMP_CACHE_BYTES);
 /* The blob's engines are keyed by the NIC formats devmem gives. */
