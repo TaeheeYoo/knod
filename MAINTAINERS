@@ -14986,6 +14986,7 @@ S:	Maintained
 F:	Documentation/netlink/specs/knod.yaml
 F:	drivers/gpu/drm/amd/amdkfd/kfd_knod.c
 F:	drivers/gpu/drm/amd/amdkfd/knod/
+F:	drivers/net/knod/
 F:	include/net/knod.h
 F:	include/uapi/linux/knod.h
 F:	net/knod/

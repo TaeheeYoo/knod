@@ -14,7 +14,8 @@
 #include <linux/rtnetlink.h>
 #include <net/rtnetlink.h>
 
-#include "knod.h"
+#include <net/knod.h>
+#include <uapi/linux/knod.h>
 
 struct knod_link {
 	struct net_device *lower;

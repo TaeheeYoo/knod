@@ -18,6 +18,7 @@
 #include <linux/irq_work.h>
 #include <net/xdp.h>
 #include <net/spsc_ring.h>
+#include <net/netdev_queues.h>
 
 struct knod_dev;
 struct knod_accel;
@@ -234,6 +235,24 @@ int knod_d2h_drain(struct knod_dev *knodev, int napi_index,
 void knod_dev_pass_kick(struct knod_dev *knodev, int napi_index);
 void knod_ipsec_sa_set(struct knod_dev *knodev, u32 slot,
 		       struct xfrm_state *x);
+
+/* For the knod devices (drivers/net/knod): the NICs and GPUs they put
+ * together, and what is told about them.  Under knod_lock.
+ */
+static inline bool knod_nic_hands_queues(struct net_device *dev)
+{
+	return dev->queue_mgmt_ops && dev->queue_mgmt_ops->ndo_dmq_query;
+}
+
+struct knod_dev *knod_dev_lookup(struct net_device *dev);
+struct knod_accel *knod_accel_lookup(int id);
+int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
+		    struct net_device *upper, u32 cus);
+int knod_dev_detach(struct knod_dev *knodev);
+void knod_nl_notify_dev(struct knod_dev *knodev, u32 cmd);
+#if IS_ENABLED(CONFIG_XFRM_OFFLOAD)
+extern const struct xfrmdev_ops knod_ipsec_xfrmdev_ops;
+#endif
 
 extern struct list_head knod_dev_list;
 extern struct list_head knod_accel_list;
