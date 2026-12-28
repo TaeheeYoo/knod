@@ -2170,13 +2170,62 @@ static void knod_owner_drop(int render_idx, bool standalone)
  */
 #define KNOD_MAX_CUS	512
 static unsigned long *knod_cus_held[KNOD_MAX_GPUS];
+/* The GPU's CUs, and how many a bit of the mask takes at once: known once a
+ * link has taken some.
+ */
+static u32 knod_cus_total[KNOD_MAX_GPUS], knod_cus_step[KNOD_MAX_GPUS];
 
-/* @want of the GPU's CUs for @knod, the rest of them for none. */
-static int knod_cus_take(struct knod *knod, u32 want)
+/* How many of @total CUs, @held taken, @want comes to; for none, the rest,
+ * or half of the rest for the first end of a pair.  Under knod_owner_lock.
+ */
+static int knod_cus_want(const unsigned long *held, u32 total, u32 step,
+			 u32 want, bool half, u32 *n)
+{
+	u32 avail = total - bitmap_weight(held, total);
+
+	if (!want)
+		want = half ? rounddown(avail / 2, step) : avail;
+	want = round_up(want, step);
+	if (!want) {
+		pr_err("knod: none of the GPU's %u CUs left, the other links have them\n",
+		       total);
+		return -ENOSPC;
+	}
+	if (want > avail) {
+		pr_err("knod: %u CUs asked for, %u of the GPU's %u free\n",
+		       want, avail, total);
+		return -ENOSPC;
+	}
+	*n = want;
+	return 0;
+}
+
+/*
+ * Whether a link on GPU @render_idx can have its CUs, before any of it is
+ * made: a context made and gone again at once leaves the GPU's other
+ * contexts' dispatches unrun.  Unknown before a first link, which has the
+ * GPU to itself.
+ */
+static int knod_cus_check(int render_idx, u32 want, bool half)
+{
+	int err = 0;
+	u32 n;
+
+	mutex_lock(&knod_owner_lock);
+	if (knod_cus_held[render_idx] && knod_cus_total[render_idx])
+		err = knod_cus_want(knod_cus_held[render_idx],
+				    knod_cus_total[render_idx],
+				    knod_cus_step[render_idx], want, half, &n);
+	mutex_unlock(&knod_owner_lock);
+	return err;
+}
+
+/* @want of the GPU's CUs for @knod, as knod_cus_want() counts them. */
+static int knod_cus_take(struct knod *knod, u32 want, bool half)
 {
 	struct kfd_node *node = knod->process->pdds[0]->dev;
 	u32 step = KFD_GC_VERSION(node) >= IP_VERSION(10, 0, 0) ? 2 : 1;
-	u32 total, avail, i, n = 0;
+	u32 total, i, n = 0;
 	unsigned long *held;
 	int err = 0;
 
@@ -2195,14 +2244,11 @@ static int knod_cus_take(struct knod *knod, u32 want)
 		}
 		knod_cus_held[knod->render_idx] = held;
 	}
-	avail = total - bitmap_weight(held, total);
-	want = want ? round_up(want, step) : avail;
-	if (!want || want > avail) {
-		pr_err("knod: %u CUs asked for, %u of the GPU's %u free\n",
-		       want, avail, total);
-		err = -ENOSPC;
+	knod_cus_total[knod->render_idx] = total;
+	knod_cus_step[knod->render_idx] = step;
+	err = knod_cus_want(held, total, step, want, half, &want);
+	if (err)
 		goto out;
-	}
 	for (i = 0; i + step <= total && n < want; i += step) {
 		if (test_bit(i, held) || test_bit(i + step - 1, held))
 			continue;
@@ -2329,6 +2375,11 @@ static int knod_attach(struct knod_dev *knodev)
 		       render_idx);
 		return err;
 	}
+	err = knod_cus_check(render_idx, knodev->cus, knodev->pair);
+	if (err) {
+		knod_owner_drop(render_idx, false);
+		return err;
+	}
 	/* Two at least: the GDE dispatch's, and the crypto pool's. */
 	q_cnt = clamp(READ_ONCE(knod_requested_queue_cnt), 2, KNOD_MAX_QUEUE_CNT);
 	knod = knod_alloc_ctx(knodev, q_cnt, render_idx,
@@ -2341,7 +2392,7 @@ static int knod_attach(struct knod_dev *knodev)
 	knod->render_idx = render_idx;
 
 	/* The link's share of the GPU's CUs, or what the other links left. */
-	err = knod_cus_take(knod, knodev->cus);
+	err = knod_cus_take(knod, knodev->cus, knodev->pair);
 	if (!err) {
 		err = knod_cus_apply(knod);
 		if (err) {
@@ -2511,6 +2562,14 @@ static int knod_accel_mp_map(struct knod_dev *knodev)
 	return 0;
 }
 
+/* No NIC: a frame a pair's other end sent, into @knodev's engine. */
+static bool knod_accel_pair_xmit(struct knod_dev *knodev, struct sk_buff *skb)
+{
+	struct knod *knod = READ_ONCE(knodev->priv);
+
+	return knod && knod_gde_pair_xmit(knod, skb);
+}
+
 static struct knod_accel_ops accel_ops = {
 	.attach = knod_attach,
 	.pre_detach = knod_pre_detach,
@@ -2523,6 +2582,7 @@ static struct knod_accel_ops accel_ops = {
 	.attached = knod_accel_attached,
 	.xdp_ops = &default_xdp_ops,
 	.ipsec_set = knod_accel_ipsec_set,
+	.pair_xmit = knod_accel_pair_xmit,
 };
 
 /* Whether @knodev is a NIC on one of this driver's GPUs, its context made.

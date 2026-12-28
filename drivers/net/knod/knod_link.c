@@ -14,18 +14,11 @@
 #include <linux/rtnetlink.h>
 #include <net/rtnetlink.h>
 
-#include "knod.h"
+#include "knod_link.h"
 
-struct knod_link {
-	struct net_device *lower;
-	struct knod_dev *knodev;
-	/* A queue's PASS packets go up this device on its NAPI, the NIC's
-	 * own not running for queues it handed over.
-	 */
-	struct napi_struct napi[KNOD_SPSC_MAX];
-};
+static struct rtnl_link_ops knod_link_ops;
 
-static int knod_link_poll(struct napi_struct *napi, int budget)
+int knod_link_poll(struct napi_struct *napi, int budget)
 {
 	struct knod_link *kl = netdev_priv(napi->dev);
 	struct knod_dev *knodev = READ_ONCE(kl->knodev);
@@ -77,7 +70,7 @@ static int knod_link_open(struct net_device *dev)
 }
 
 /* Down: the GPU off the queues, then what it had passed let go of. */
-static int knod_link_stop(struct net_device *dev)
+int knod_link_stop(struct net_device *dev)
 {
 	struct knod_link *kl = netdev_priv(dev);
 	struct knod_dev *knodev = kl->knodev;
@@ -97,7 +90,7 @@ static int knod_link_stop(struct net_device *dev)
 }
 
 /* XDP offloaded to the GPU, which runs it on every packet the NIC gets. */
-static int knod_link_bpf(struct net_device *dev, struct netdev_bpf *xdp)
+int knod_link_bpf(struct net_device *dev, struct netdev_bpf *xdp)
 {
 	struct knod_link *kl = netdev_priv(dev);
 
@@ -169,7 +162,7 @@ static const struct net_device_ops knod_link_netdev_ops = {
 	.ndo_get_iflink		= knod_link_get_iflink,
 };
 
-static void knod_link_setup(struct net_device *dev)
+void knod_link_setup(struct net_device *dev)
 {
 	ether_setup(dev);
 	dev->netdev_ops = &knod_link_netdev_ops;
@@ -284,7 +277,7 @@ static int knod_link_new(struct net_device *dev,
 	if (err)
 		goto unlock;
 	err = knod_dev_attach(lower, accel, dev,
-			      nla_get_u32_default(data[IFLA_KNOD_CUS], 0));
+			      nla_get_u32_default(data[IFLA_KNOD_CUS], 0), false);
 	if (err) {
 		NL_SET_ERR_MSG(extack, "the GPU would not attach to the NIC");
 		goto unregister;
@@ -397,7 +390,8 @@ static int knod_link_event(struct notifier_block *nb, unsigned long event,
 	struct net_device *lower = netdev_notifier_info_to_dev(ptr);
 	struct net_device *dev;
 
-	if (lower->rtnl_link_ops == &knod_link_ops)
+	if (lower->rtnl_link_ops == &knod_link_ops ||
+	    lower->rtnl_link_ops == &vknod_link_ops)
 		return NOTIFY_DONE;
 	dev = knod_link_upper(lower);
 	if (!dev)

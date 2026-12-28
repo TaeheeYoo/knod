@@ -69,6 +69,7 @@ static_assert(KNOD_PERSIST_RING_TX_CQ_OFF == KNOD_GDE_TX_CQ_OFF);
 static_assert(KNOD_PERSIST_RING_RQPOS_OFF == KNOD_GDE_RQPOS_OFF);
 static_assert(KNOD_GDE_RQPOS_BYTES / 4 == KNOD_GDE_SQ_BYTES / 64);
 static_assert(KNOD_PERSIST_PASS_CSUM_OK == KNOD_PASS_CSUM_OK);
+static_assert(NET_DMQ_FMT_MAX <= KNOD_PERSIST_FMT_HOST);
 static_assert(KNOD_PERSIST_PASS_CSUM_INNER == KNOD_PASS_CSUM_INNER);
 static_assert(KNOD_PERSIST_PASS_IPSEC_CSUM == KNOD_PASS_IPSEC_CSUM);
 static_assert(KNOD_PERSIST_PASS_CC + 4 <= SMP_CACHE_BYTES);
@@ -948,14 +949,19 @@ static int knod_gde_rings_init(struct knod_gde *g)
 	if (err)
 		return err;
 
-	err = knod_gde_bind(g);
-	if (err)
-		return err;
+	if (!knod_gde_host(g)) {
+		err = knod_gde_bind(g);
+		if (err)
+			return err;
+	}
 
 	for (i = 0; i < g->nr_queues; i++) {
 		pages = knod->buf[i]->size >> PAGE_SHIFT;
 		r = g->slot_shift - PAGE_SHIFT;
 		slots = pages >> r;
+		/* No NIC addresses the RX buffers. */
+		if (knod_gde_host(g))
+			goto rx_dma_done;
 		tbl = kvmalloc_array(pages, sizeof(u64), GFP_KERNEL);
 		if (!tbl)
 			return -ENOMEM;
@@ -981,6 +987,7 @@ static int knod_gde_rings_init(struct knod_gde *g)
 			    slots * sizeof(u64));
 		kvfree(tbl);
 		g->rx_dma[i] = mem;
+rx_dma_done:
 
 		/* The queue's round of IPsec jobs, for an engine that has. */
 		mem = knod_alloc_mem(knod, roundup_pow_of_two(PAGE_ALIGN(
@@ -1203,8 +1210,37 @@ static u32 knod_gde_entry_bnxt(struct knod_gde *g,
 	return knod_rx_bounds_encode(b->headroom, b->frame_size);
 }
 
+/*
+ * No NIC: the "RQ" is the host TX ring's slots, slot k in RX buffer k, and
+ * its "CQ" the ring's entries.  A frame has the headroom XDP gives, the
+ * stagger moving it on as for a NIC's.
+ */
+static u32 knod_gde_entry_host(struct knod_gde *g,
+			       struct knod_persistent_gde *e)
+{
+	u32 mtu = READ_ONCE(g->knodev->netdev->mtu);
+
+	e->rq_log = ilog2(g->htx_slots);
+	e->rq_bufs_log = 0;
+	e->rq_log_stride = 0;
+	e->cq_log = e->rq_log;
+	e->frag = 0;
+	e->headroom = XDP_PACKET_HEADROOM;
+	e->mkey_be = 0;
+	e->sqn = 0;
+	e->sq_mask = 0;
+	e->sq = 0;
+	e->tx_mkey_be = 0;
+	e->tx_cq_log = 0;
+	e->tx_mpw = 0;
+	return knod_rx_bounds_encode(XDP_PACKET_HEADROOM,
+				     XDP_PACKET_HEADROOM + VLAN_ETH_HLEN + mtu);
+}
+
 /* Host TX from the RX buffer's pages past the RQ's, as many as the SQ has
- * entries or more; none if there are not.
+ * entries or more; none if there are not.  No NIC: every slot of the ring,
+ * from the buffer's first page, and where the engine looks for a frame in
+ * it.
  */
 static void knod_gde_htx_init(struct knod_gde *g, int i,
 			      struct knod_persistent_gde *e)
@@ -1215,7 +1251,13 @@ static void knod_gde_htx_init(struct knod_gde *g, int i,
 
 	e->htx = 0;
 	WRITE_ONCE(g->htx_on[i], false);
-	if (!e->sq || n < e->sq_mask + 1) {
+	if (knod_gde_host(g)) {
+		pool = 0;
+		n = g->htx_slots;
+		g->host_headroom = e->headroom;
+		g->host_stagger = e->stagger;
+		g->host_stagger_mask = e->stagger_mask;
+	} else if (!e->sq || n < e->sq_mask + 1) {
 		pr_info("knod: queue %d no host TX: %u spare RX buffers, %u SQ entries\n",
 			i, n, e->sq ? e->sq_mask + 1 : 0);
 		return;
@@ -1291,6 +1333,26 @@ void knod_gde_xmit_skb(struct knod_gde *g, u32 q, struct sk_buff *skb,
 	return;
 drop:
 	knod_gde_xmit_drop(skb);
+}
+
+/*
+ * No NIC: a frame the other end of a knod pair sent, which this end's engine
+ * receives as a NIC's would be, and its program sees.  Its checksums the
+ * stack's to fill in: the pair's ends offload none.  A flow keeps to one
+ * queue.
+ */
+bool knod_gde_pair_xmit(struct knod *knod, struct sk_buff *skb)
+{
+	struct knod_gde *g = knod->gde;
+	struct knod_htx_desc d = {};
+
+	if (!g || !knod_gde_host(g) || !READ_ONCE(g->ready))
+		return false;
+	if (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))
+		return false;
+	d.x = skb_get_hash(skb);
+	knod_gde_xmit_skb(g, d.x % g->nr_queues, skb, &d);
+	return true;
 }
 
 /* Frames a job takes, and pieces of them: a frame is a page or less.  The
@@ -1458,7 +1520,12 @@ static void knod_gde_htx_frame(struct knod_gde *g, struct knod_ksdma_batch *sb,
 	page = g->htx_pool[q] + (k & g->htx_pool_mask[q]);
 	mc = g->buf_mc[q] + ((size_t)page << r);
 	ring += (k & (g->htx_slots - 1)) * (KNOD_PERSIST_HTX_ENTRY / 8);
-	if (!(meta & KNOD_PERSIST_HTX_GSO)) {
+	if (knod_gde_host(g)) {
+		/* Received, where the engine looks for it in the slot. */
+		knod_gde_htx_range(sb, b, s, mc, g->host_headroom +
+				   g->host_stagger * (page & g->host_stagger_mask),
+				   0, len);
+	} else if (!(meta & KNOD_PERSIST_HTX_GSO)) {
 		knod_gde_htx_range(sb, b, s, mc, 0, 0, len);
 	} else {
 		mss = KNOD_PERSIST_HTX_MSS(x);
@@ -1713,7 +1780,7 @@ static void knod_gde_rings_control(struct knod_gde *g,
 			continue;
 		}
 		smp_rmb();	/* pairs with knod_gde_queue_up() */
-		if (!knod_gde_queue_ok(g, i)) {
+		if (!knod_gde_host(g) && !knod_gde_queue_ok(g, i)) {
 			pr_warn("knod: queue %d rings are not where the engine reads them\n",
 				i);
 			WRITE_ONCE(g->htx_on[i], false);
@@ -1721,9 +1788,11 @@ static void knod_gde_rings_control(struct knod_gde *g,
 			continue;
 		}
 		e->ring = knod->gde_rx[i]->gaddr;
-		e->rx_dma = g->rx_dma[i]->gaddr;
+		e->rx_dma = g->rx_dma[i] ? g->rx_dma[i]->gaddr : 0;
 		e->gen = info->gen;
-		if (knod_gde_fmt_bnxt(g->fmt))
+		if (knod_gde_host(g))
+			bounds = knod_gde_entry_host(g, e);
+		else if (knod_gde_fmt_bnxt(g->fmt))
 			bounds = knod_gde_entry_bnxt(g, e, info);
 		else
 			bounds = knod_gde_entry_mlx5(g, e, info);
@@ -1748,7 +1817,7 @@ static void knod_gde_rings_control(struct knod_gde *g,
 		e->tx_gen = info->gen;
 		if (e->sq && g->db_gaddr[i]) {
 			e->sq += knod->gde_rx[i]->gaddr;
-		} else {
+		} else if (!knod_gde_host(g)) {
 			pr_info("knod: queue %d XDP SQ not ours (sqn %u db %llx), XDP_TX drops\n",
 				i, e->sqn, g->db_gaddr[i]);
 			e->sq = 0;
@@ -2589,6 +2658,8 @@ const char *knod_gde_fmt_name(u32 fmt)
 		return "bnxt_p5";
 	case NET_DMQ_FMT_BNXT_P7:
 		return "bnxt_p7";
+	case KNOD_PERSIST_FMT_HOST:
+		return "host";
 	default:
 		return "none";
 	}
@@ -2632,7 +2703,9 @@ int knod_gde_activate(struct knod *knod)
 	INIT_WORK(&g->restart, knod_gde_restart);
 	g->wg_size = wg_size;
 	g->waves = wg_size / 64;
-	g->nr_queues = knod_gde_active_rxq_count(knodev->netdev);
+	/* No NIC: a queue a channel and a CU, a channel a CPU. */
+	g->nr_queues = knodev->pair ? min_t(int, knod->channels, knod->cu_count) :
+				      knod_gde_active_rxq_count(knodev->netdev);
 	mutex_init(&g->op_lock);
 	mutex_init(&g->client_lock);
 	init_waitqueue_head(&g->op_wq);
@@ -2659,13 +2732,18 @@ int knod_gde_activate(struct knod *knod)
 	/* The NIC's format, which the kernel must know before it looks for
 	 * an engine for it in the blob.
 	 */
-	err = net_devmem_queue_query(knodev->netdev, 0, &layout, &extack);
-	if (err || !knod_gde_regions(layout.fmt, &nr_regions)) {
-		pr_warn("knod: %s has no rings the engine runs: %d (%s)\n",
-			netdev_name(knodev->netdev), err,
-			extack._msg ?: "format unknown");
-		err = -EOPNOTSUPP;
-		goto err_free;
+	if (knodev->pair) {
+		layout.fmt = KNOD_PERSIST_FMT_HOST;
+	} else {
+		err = net_devmem_queue_query(knodev->netdev, 0, &layout,
+					     &extack);
+		if (err || !knod_gde_regions(layout.fmt, &nr_regions)) {
+			pr_warn("knod: %s has no rings the engine runs: %d (%s)\n",
+				netdev_name(knodev->netdev), err,
+				extack._msg ?: "format unknown");
+			err = -EOPNOTSUPP;
+			goto err_free;
+		}
 	}
 	g->fmt = layout.fmt;
 	g->core_engine.code = knod_blob_find_call(&knod->core_blob,
@@ -2705,6 +2783,13 @@ int knod_gde_activate(struct knod *knod)
 		pr_warn("knod: no accel memory for the NIC's rings: %d\n", err);
 		knod_gde_deactivate(knod);
 		return err;
+	}
+	/* No NIC to build the queues: every one up, built once. */
+	if (knod_gde_host(g)) {
+		for (i = 0; i < g->nr_queues; i++) {
+			g->q[i].info.gen = 1;
+			WRITE_ONCE(g->q[i].up, true);
+		}
 	}
 	err = knod_gde_htx_entities(g);
 	if (err) {

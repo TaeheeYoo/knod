@@ -24,6 +24,12 @@ static inline bool knod_gde_fmt_bnxt(u32 fmt)
 	return fmt == NET_DMQ_FMT_BNXT_P5 || fmt == NET_DMQ_FMT_BNXT_P7;
 }
 
+/* No NIC: an end of a knod pair, the host's frames what the engine receives. */
+static inline bool knod_gde_host(struct knod_gde *g)
+{
+	return g->fmt == KNOD_PERSIST_FMT_HOST;
+}
+
 /*
  * XDP_PASS: a queue's VRAM staging slots, a page each and a PASS ring entry
  * each - 32 MB of VRAM, fewer slots as big as an RX buffer if that is more

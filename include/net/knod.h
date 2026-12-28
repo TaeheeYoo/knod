@@ -18,6 +18,7 @@
 #include <linux/irq_work.h>
 #include <net/xdp.h>
 #include <net/spsc_ring.h>
+#include <net/netdev_queues.h>
 
 struct knod_dev;
 struct knod_accel;
@@ -130,6 +131,10 @@ struct knod_accel_ops {
 
 	/* IPsec crypto offload on or off: the knod link's esp-hw-offload. */
 	int (*ipsec_set)(struct knod_dev *knodev, bool on);
+	/* No NIC: a frame the other end of @knodev's pair sent, for @knodev's
+	 * engine to receive - true - or not.
+	 */
+	bool (*pair_xmit)(struct knod_dev *knodev, struct sk_buff *skb);
 };
 
 #define __NOD_FLAGS_XDP		0
@@ -171,6 +176,10 @@ struct knod_dev {
 	struct net_device *netdev;
 	/* The knod link over the NIC, which received packets go up. */
 	struct net_device *upper;
+	/* No NIC: @netdev is an end of a pair of knod links, its own upper,
+	 * and receives what the other end sends.
+	 */
+	bool pair;
 
 	struct knod_accel_ops *accel_ops;
 	/* The accel driver's own, for this NIC: its context, XDP, and the
@@ -180,7 +189,8 @@ struct knod_dev {
 	struct knod_accel_xdp xdp;
 	struct knod_accel_ipsec_ops *ipsec_ops;
 	/* The GPU's CUs this NIC's queues run on: asked for at attach, none
-	 * for what the other NICs on the GPU left; then those it was given.
+	 * for what the other NICs on the GPU left (half of it for a pair's
+	 * first end); then those it was given.
 	 */
 	u32 cus;
 	/* per-queue priv data */
@@ -234,6 +244,24 @@ int knod_d2h_drain(struct knod_dev *knodev, int napi_index,
 void knod_dev_pass_kick(struct knod_dev *knodev, int napi_index);
 void knod_ipsec_sa_set(struct knod_dev *knodev, u32 slot,
 		       struct xfrm_state *x);
+
+/* For the knod devices (drivers/net/knod): the NICs and GPUs they put
+ * together, and what is told about them.  Under knod_lock.
+ */
+static inline bool knod_nic_hands_queues(struct net_device *dev)
+{
+	return dev->queue_mgmt_ops && dev->queue_mgmt_ops->ndo_dmq_query;
+}
+
+struct knod_dev *knod_dev_lookup(struct net_device *dev);
+struct knod_accel *knod_accel_lookup(int id);
+int knod_dev_attach(struct net_device *dev, struct knod_accel *accel,
+		    struct net_device *upper, u32 cus, bool pair);
+int knod_dev_detach(struct knod_dev *knodev);
+void knod_nl_notify_dev(struct knod_dev *knodev, u32 cmd);
+#if IS_ENABLED(CONFIG_XFRM_OFFLOAD)
+extern const struct xfrmdev_ops knod_ipsec_xfrmdev_ops;
+#endif
 
 extern struct list_head knod_dev_list;
 extern struct list_head knod_accel_list;
