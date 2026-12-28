@@ -122,8 +122,15 @@ static void vknod_end_init(struct net_device *dev, struct nlattr **tb)
 /* An end of a pair off the GPU.  Under knod_lock. */
 static void vknod_end_detach(struct knod_link *kl)
 {
+	struct knod_dev *peer;
+
 	if (!kl->knodev)
 		return;
+	/* Both ends closed, so no drain hands the other end an XDP_TX. */
+	peer = kl->knodev->peer;
+	if (peer)
+		WRITE_ONCE(peer->peer, NULL);
+	WRITE_ONCE(kl->knodev->peer, NULL);
 	knod_nl_notify_dev(kl->knodev, KNOD_CMD_DEV_DEL_NTF);
 	knod_dev_detach(kl->knodev);
 	kl->knodev = NULL;
@@ -198,6 +205,9 @@ static int vknod_link_create(struct net_device *dev,
 		goto detach;
 	}
 	pl->knodev = knod_dev_lookup(peer);
+	/* Where each end's XDP_TX goes. */
+	WRITE_ONCE(kl->knodev->peer, pl->knodev);
+	WRITE_ONCE(pl->knodev->peer, kl->knodev);
 	knod_nl_notify_dev(kl->knodev, KNOD_CMD_DEV_ADD_NTF);
 	knod_nl_notify_dev(pl->knodev, KNOD_CMD_DEV_ADD_NTF);
 	return 0;

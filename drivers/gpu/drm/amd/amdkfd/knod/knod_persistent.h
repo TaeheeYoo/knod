@@ -168,6 +168,10 @@
 #define KNOD_PERSIST_PASS_IPSEC_CSUM	(1 << 4)
 #define KNOD_PERSIST_PASS_IPSEC_SA_SHIFT 8
 #define KNOD_PERSIST_PASS_IPSEC_SA(e)	(((e) >> 8) & 0xff)
+/* KNOD_PERSIST_FMT_HOST: an XDP_TX, which with no NIC to send on comes to the
+ * host as a PASS does, for it to put through the pair's other end.
+ */
+#define KNOD_PERSIST_PASS_TX		(1 << 16)
 /* The IPsec table's entries, a power of two of them, the most a slot holds. */
 #define KNOD_PERSIST_IPSEC_SA_MAX	256
 /* Where an SA is in the table: the SPI's four bytes read as a little-endian
