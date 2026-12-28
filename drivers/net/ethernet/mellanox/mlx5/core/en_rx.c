@@ -765,7 +765,7 @@ INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_wqes(struct mlx5e_rq *rq)
 	bool busy = false;
 	u16 head;
 
-	/* GDA: the accel posts to this RQ. */
+	/* GDE: the accel posts to this RQ. */
 	if (unlikely(!test_bit(MLX5E_RQ_STATE_ENABLED, &rq->state)) ||
 	    rq->dmq)
 		return false;
@@ -2567,7 +2567,7 @@ int mlx5e_poll_rx_cq(struct mlx5e_cq *cq, int budget)
 	struct mlx5_cqwq *cqwq = &cq->wq;
 	int work_done;
 
-	/* GDA: the accel polls this CQ. */
+	/* GDE: the accel polls this CQ. */
 	if (unlikely(!test_bit(MLX5E_RQ_STATE_ENABLED, &rq->state)) ||
 	    rq->dmq)
 		return 0;

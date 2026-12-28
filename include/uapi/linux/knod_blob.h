@@ -53,16 +53,16 @@ enum knod_blob_kind {
 	KNOD_BLOB_LOOKUP_PERCPU_HASH,
 	KNOD_BLOB_UPDATE_PERCPU_HASH,
 	KNOD_BLOB_DELETE_PERCPU_HASH,
-	/* The program that runs when none is attached: the two GDA ends
+	/* The program that runs when none is attached: the two GDE ends
 	 * around a fixed XDP_PASS.
 	 */
-	KNOD_BLOB_GDA_RX_KERNEL,
+	KNOD_BLOB_GDE_RX_KERNEL,
 	/* What runs the NIC's rings and calls the program once a round.  It
 	 * goes at the kernel's entry with the program right after it, and its
 	 * call_patch is where its offset to the program goes.  One per NIC
 	 * format.
 	 */
-	KNOD_BLOB_GDA_ENGINE,
+	KNOD_BLOB_GDE_ENGINE,
 	/* bpf_xdp_adjust_head() and bpf_xdp_adjust_tail(), called. */
 	KNOD_BLOB_XDP_ADJUST_HEAD,
 	KNOD_BLOB_XDP_ADJUST_TAIL,
@@ -77,15 +77,15 @@ enum knod_blob_kind {
 	KNOD_BLOB_SDIV64,
 	KNOD_BLOB_SMOD32,
 	KNOD_BLOB_SMOD64,
-	/* KNOD_BLOB_GDA_ENGINE for a program whose packets have to see each
+	/* KNOD_BLOB_GDE_ENGINE for a program whose packets have to see each
 	 * other's map writes.  Every lane runs the program once; a lane the
 	 * program parks (KNOD_BLOB_RANK_PARKED) is run again in the next pass,
 	 * from where the program resumes it, and so on while any is parked.
 	 * The pass is in KNOD_BLOB_PRO_PASS_SREG.  It wants
-	 * KNOD_PERSIST_GDA_ORDER_LDS_BYTES.  In the BPF container, as only a
+	 * KNOD_PERSIST_GDE_ORDER_LDS_BYTES.  In the BPF container, as only a
 	 * program can want it.
 	 */
-	KNOD_BLOB_GDA_ENGINE_ORDERED,
+	KNOD_BLOB_GDE_ENGINE_ORDERED,
 	/* Called by such a program where it decides which lanes go on: every
 	 * lane of the wave, in every pass, v0 the LDS offset the waves meet
 	 * at, v1 the wave, v2 the lane's rank flags, whose rank is the last
@@ -99,17 +99,17 @@ enum knod_blob_kind {
 	 * key it may write itself, any earlier one still waiting has it.
 	 * Every wave calls it once a pass.
 	 */
-	KNOD_BLOB_GDA_GATE,
+	KNOD_BLOB_GDE_GATE,
 	/* IPsec's claim on the packets a program passes, which the engine
-	 * calls after the program through the control block's gda_claim
+	 * calls after the program through the control block's gde_claim
 	 * when the host puts it there: v0 the verdict, v[1:2] where the
 	 * packet starts, v3 its length, every lane with a packet.  Returns,
-	 * per lane, the KNOD_PERSIST_GDA_JOB_* the crypto pool is to do with
-	 * it, zero for none: KNOD_PERSIST_GDA_JOB_OPEN for an unfragmented
+	 * per lane, the KNOD_PERSIST_GDE_JOB_* the crypto pool is to do with
+	 * it, zero for none: KNOD_PERSIST_GDE_JOB_OPEN for an unfragmented
 	 * ESP packet over IPv4 that passed.  It calls nothing, and goes
 	 * anywhere the shader can run it; one per ISA, in the core container.
 	 */
-	KNOD_BLOB_GDA_CLAIM_IPSEC,
+	KNOD_BLOB_GDE_CLAIM_IPSEC,
 	/* knod_crypto's kernel, dispatched for a batch of AEAD requests, a
 	 * workgroup each: it seals or opens its request in its work slot as
 	 * the request's descriptor says.  It goes at a kernel's entry, the
@@ -120,11 +120,11 @@ enum knod_blob_kind {
 	/* The crypto pool's kernel: workgroup y of its dispatch is pool
 	 * workgroup y, which takes the queues' IPsec jobs until the control
 	 * block's pool_stop.  It goes at its own kernel object's entry behind
-	 * the GDA engine's kernel descriptor, and wants
-	 * KNOD_PERSIST_GDA_IPSEC_LDS_BYTES.  One per NIC format, in the core
+	 * the GDE engine's kernel descriptor, and wants
+	 * KNOD_PERSIST_GDE_IPSEC_LDS_BYTES.  One per NIC format, in the core
 	 * container.
 	 */
-	KNOD_BLOB_GDA_POOL,
+	KNOD_BLOB_GDE_POOL,
 	KNOD_BLOB_KIND_MAX,
 };
 
@@ -308,7 +308,7 @@ struct knod_blob_map_desc {
 #define KNOD_BLOB_BPF_STACK_SIZE	512
 
 /*
- * What the GDA engine leaves a program, which is what the program's code was
+ * What the GDE engine leaves a program, which is what the program's code was
  * translated to find.  The engine calls it with s_swappc_b64 s[98:99] and gets
  * its verdicts back in r0; the program leaves s98-s103 and the engine's state
  * alone, and s32 the stack the engine pointed it at.
@@ -342,14 +342,14 @@ struct knod_blob_map_desc {
 /* The engine's state across a program, past the JIT's LDS temporaries: the
  * ring state and the packet count, and the ordered engine's packet ranks.
  */
-#define KNOD_BLOB_PRO_GDA_VREG		100
-#define KNOD_BLOB_PRO_GDA_VREGS		4
+#define KNOD_BLOB_PRO_GDE_VREG		100
+#define KNOD_BLOB_PRO_GDE_VREGS		4
 /* The ordered engine's: KNOD_BLOB_RANK_NONE for a lane without a packet,
  * else the last pass that ran it, which the program sets as it is resumed;
  * with the flags the program and the engine pass between them above it.
  * And the pass, zero the first.
  */
-#define KNOD_BLOB_PRO_RANK_VREG		(KNOD_BLOB_PRO_GDA_VREG + 3)
+#define KNOD_BLOB_PRO_RANK_VREG		(KNOD_BLOB_PRO_GDE_VREG + 3)
 #define KNOD_BLOB_PRO_PASS_SREG		104
 #define KNOD_BLOB_RANK_MASK		0xffff
 #define KNOD_BLOB_RANK_NONE		0xffff

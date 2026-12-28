@@ -929,7 +929,7 @@ struct svm_range_list {
 };
 
 /* Process data */
-struct knod_gda;
+struct knod_gde;
 
 struct kfd_process {
 	/*
@@ -1083,8 +1083,8 @@ struct kfd_process {
 	struct ida id_table;
 
 #if IS_ENABLED(CONFIG_HSA_AMD_KNOD)
-	/* knod: the GDA engine a shader of this process wakes */
-	struct knod_gda __rcu *knod_gda;
+	/* knod: the GDE engine a shader of this process wakes */
+	struct knod_gde __rcu *knod_gde;
 #endif
 };
 
@@ -1588,9 +1588,9 @@ int kfd_wait_on_events(struct kfd_process *p,
 		       bool all, uint32_t *user_timeout_ms,
 		       uint32_t *wait_result);
 #if IS_ENABLED(CONFIG_HSA_AMD_KNOD)
-bool knod_gda_irq(struct kfd_process *p, u32 partial_id);
+bool knod_gde_irq(struct kfd_process *p, u32 partial_id);
 #else
-static inline bool knod_gda_irq(struct kfd_process *p, u32 partial_id)
+static inline bool knod_gde_irq(struct kfd_process *p, u32 partial_id)
 {
 	return false;
 }

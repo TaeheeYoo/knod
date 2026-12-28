@@ -72,7 +72,7 @@ knod_xdp_load "$NIC" "$XDP_OBJ" >/dev/null 2>&1 ||
 
 debug=$(knod_debug_dir) || fail_stop "knod debugfs not found"
 bpf_stats="$debug/bpf/stats"
-gda="$debug/gda"
+gde="$debug/gde"
 stack=$(stat_of "$bpf_stats" stack_bytes)
 mem=$(grep -E '^stack_mem:' "$bpf_stats" | cut -d: -f2- | sed 's/^ *//')
 knod_log "stack_bytes $stack per lane, stack_mem: $mem"
@@ -91,11 +91,11 @@ done
 knod_dmesg_mark traffic
 knod_traffic_start
 sleep 1
-rx0=$(stat_of "$gda" rx_packets)
-pass0=$(stat_of "$gda" pass_packets)
+rx0=$(stat_of "$gde" rx_packets)
+pass0=$(stat_of "$gde" pass_packets)
 sleep "$DWELL"
-rx1=$(stat_of "$gda" rx_packets)
-pass1=$(stat_of "$gda" pass_packets)
+rx1=$(stat_of "$gde" rx_packets)
+pass1=$(stat_of "$gde" pass_packets)
 knod_traffic_stop
 
 rx=$(( ${rx1:-0} - ${rx0:-0} ))

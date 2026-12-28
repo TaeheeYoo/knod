@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0 OR MIT
 /*
- * The KNOD GDA engine: a persistent shader, one workgroup per queue, that
+ * The KNOD GDE engine: a persistent shader, one workgroup per queue, that
  * runs a NIC's rings itself - polls its receive CQ, keeps its RQ posted,
  * sends XDP_TX on its XDP SQ and hands XDP_PASS to the host - with whatever
  * code is installed between the rings' prologue and epilogue.  With no
@@ -22,16 +22,16 @@
 #include "kfd_knod.h"
 #include "knod_param.h"
 #include "knod_persistent.h"
-#include "kfd_knod_gda.h"
+#include "kfd_knod_gde.h"
 #include "hdp/hdp_5_0_0_offset.h"
 #include "hdp/hdp_5_0_0_sh_mask.h"
 
 /* Lanes in a queue's workgroup; a wave of them per 64, up to
- * KNOD_PERSIST_GDA_WAVES_MAX taking packets.
+ * KNOD_PERSIST_GDE_WAVES_MAX taking packets.
  */
-static unsigned int knod_gda_workgroups = 256;
+static unsigned int knod_gde_workgroups = 256;
 MODULE_PARM_DESC(knod_workgroups, "KNOD: lanes in each queue's persistent workgroup: 64, 128, 192 or 256");
-module_param_named(knod_workgroups, knod_gda_workgroups, uint, 0444);
+module_param_named(knod_workgroups, knod_gde_workgroups, uint, 0444);
 
 /* One packet a page, so there is always room to move a packet's start off the
  * offset every other one has; all at one offset put every packet on one
@@ -40,34 +40,34 @@ module_param_named(knod_workgroups, knod_gda_workgroups, uint, 0444);
  * default.  Zero leaves them where they were.  Fixed at load: the RQ is
  * posted once per build of the rings.
  */
-unsigned int knod_gda_stagger = 256;
-MODULE_PARM_DESC(knod_gda_stagger, "KNOD: bytes between the offsets packets start at, a power of two (0 = one offset)");
-module_param_named(knod_gda_stagger, knod_gda_stagger, uint, 0444);
+unsigned int knod_gde_stagger = 256;
+MODULE_PARM_DESC(knod_gde_stagger, "KNOD: bytes between the offsets packets start at, a power of two (0 = one offset)");
+module_param_named(knod_gde_stagger, knod_gde_stagger, uint, 0444);
 
-/* mlx5 with rx_striding_rq: RQ entries of 1 << KNOD_GDA_RQ_BUFS_LOG
+/* mlx5 with rx_striding_rq: RQ entries of 1 << KNOD_GDE_RQ_BUFS_LOG
  * packets, a slot each.  The NIC reads an entry from VRAM for that many
  * packets, not one each: on a 9060 XT XDP_DROP went from 112 Mpps to the
  * wire's 146.  The stagger moves on an entry at a time, not a packet, so no
  * more than it takes.
  */
-#define KNOD_GDA_RQ_BUFS_LOG	3
+#define KNOD_GDE_RQ_BUFS_LOG	3
 
-static void knod_gda_wake_worker(struct knod_gda *g)
+static void knod_gde_wake_worker(struct knod_gde *g)
 {
 	atomic_inc(&g->worker_events);
 	wake_up(&g->pass_wq);
 }
 
-static_assert(KNOD_GDA_DB_OFF + KNOD_GDA_RQ_DB == KNOD_PERSIST_RING_RQ_DB);
-static_assert(KNOD_GDA_DB_OFF + KNOD_GDA_CQ_DB == KNOD_PERSIST_RING_CQ_DB);
+static_assert(KNOD_GDE_DB_OFF + KNOD_GDE_RQ_DB == KNOD_PERSIST_RING_RQ_DB);
+static_assert(KNOD_GDE_DB_OFF + KNOD_GDE_CQ_DB == KNOD_PERSIST_RING_CQ_DB);
 /* The send counter is the record's second; see MLX5_SND_DBR. */
-static_assert(KNOD_GDA_DB_OFF + KNOD_GDA_SQ_DB + 4 == KNOD_PERSIST_RING_SQ_DB);
-static_assert(KNOD_GDA_DB_OFF + KNOD_GDA_TX_CQ_DB == KNOD_PERSIST_RING_TX_CQ_DB);
-static_assert(KNOD_PERSIST_RING_RQ_OFF == KNOD_GDA_RQ_OFF);
-static_assert(KNOD_PERSIST_RING_CQ_OFF == KNOD_GDA_CQ_OFF);
-static_assert(KNOD_PERSIST_RING_TX_CQ_OFF == KNOD_GDA_TX_CQ_OFF);
-static_assert(KNOD_PERSIST_RING_RQPOS_OFF == KNOD_GDA_RQPOS_OFF);
-static_assert(KNOD_GDA_RQPOS_BYTES / 4 == KNOD_GDA_SQ_BYTES / 64);
+static_assert(KNOD_GDE_DB_OFF + KNOD_GDE_SQ_DB + 4 == KNOD_PERSIST_RING_SQ_DB);
+static_assert(KNOD_GDE_DB_OFF + KNOD_GDE_TX_CQ_DB == KNOD_PERSIST_RING_TX_CQ_DB);
+static_assert(KNOD_PERSIST_RING_RQ_OFF == KNOD_GDE_RQ_OFF);
+static_assert(KNOD_PERSIST_RING_CQ_OFF == KNOD_GDE_CQ_OFF);
+static_assert(KNOD_PERSIST_RING_TX_CQ_OFF == KNOD_GDE_TX_CQ_OFF);
+static_assert(KNOD_PERSIST_RING_RQPOS_OFF == KNOD_GDE_RQPOS_OFF);
+static_assert(KNOD_GDE_RQPOS_BYTES / 4 == KNOD_GDE_SQ_BYTES / 64);
 static_assert(KNOD_PERSIST_PASS_CSUM_OK == KNOD_PASS_CSUM_OK);
 static_assert(KNOD_PERSIST_PASS_CSUM_INNER == KNOD_PASS_CSUM_INNER);
 static_assert(KNOD_PERSIST_PASS_IPSEC_CSUM == KNOD_PASS_IPSEC_CSUM);
@@ -84,31 +84,31 @@ static_assert(NET_DMQ_BNXT_SQ == KNOD_PERSIST_DB_SQ);
 static_assert(NET_DMQ_BNXT_TX_CQ == KNOD_PERSIST_DB_TX_CQ);
 static_assert(NET_DMQ_BNXT_RINGS == KNOD_PERSIST_DB_KEYS);
 
-#define KNOD_GDA_ENTRY_OFFSET		1024
+#define KNOD_GDE_ENTRY_OFFSET		1024
 
 /* HDP 5.0.3 can serve stale shader-written VRAM TX WQEs to the NIC.
- * The cache switch is per GPU, so restore it only after its last GDA stops.
+ * The cache switch is per GPU, so restore it only after its last GDE stops.
  */
-static DEFINE_MUTEX(knod_gda_hdp_lock);
-static LIST_HEAD(knod_gda_hdp_users);
+static DEFINE_MUTEX(knod_gde_hdp_lock);
+static LIST_HEAD(knod_gde_hdp_users);
 
-static int knod_gda_hdp_cache_disable(struct knod_gda *g)
+static int knod_gde_hdp_cache_disable(struct knod_gde *g)
 {
-	struct amdgpu_device *adev = knod_gda_adev(g);
-	struct knod_gda *other;
+	struct amdgpu_device *adev = knod_gde_adev(g);
+	struct knod_gde *other;
 	u32 value;
 
 	if (amdgpu_ip_version(adev, HDP_HWIP, 0) != IP_VERSION(5, 0, 3))
 		return 0;
-	mutex_lock(&knod_gda_hdp_lock);
+	mutex_lock(&knod_gde_hdp_lock);
 	if (g->hdp_cache_disabled)
 		goto out;
 
 	value = RREG32_SOC15_NO_KIQ(HDP, 0, mmHDP_HOST_PATH_CNTL);
 	g->hdp_restore_read_cache =
 		!(value & HDP_HOST_PATH_CNTL__LIN_RD_CACHE_DIS_MASK);
-	list_for_each_entry(other, &knod_gda_hdp_users, hdp_link) {
-		if (knod_gda_adev(other) == adev) {
+	list_for_each_entry(other, &knod_gde_hdp_users, hdp_link) {
+		if (knod_gde_adev(other) == adev) {
 			g->hdp_restore_read_cache = other->hdp_restore_read_cache;
 			break;
 		}
@@ -117,30 +117,30 @@ static int knod_gda_hdp_cache_disable(struct knod_gda *g)
 			      value | HDP_HOST_PATH_CNTL__LIN_RD_CACHE_DIS_MASK);
 	value = RREG32_SOC15_NO_KIQ(HDP, 0, mmHDP_HOST_PATH_CNTL);
 	if (!(value & HDP_HOST_PATH_CNTL__LIN_RD_CACHE_DIS_MASK)) {
-		mutex_unlock(&knod_gda_hdp_lock);
+		mutex_unlock(&knod_gde_hdp_lock);
 		return -EIO;
 	}
-	list_add(&g->hdp_link, &knod_gda_hdp_users);
+	list_add(&g->hdp_link, &knod_gde_hdp_users);
 	g->hdp_cache_disabled = true;
 out:
-	mutex_unlock(&knod_gda_hdp_lock);
+	mutex_unlock(&knod_gde_hdp_lock);
 	return 0;
 }
 
-static void knod_gda_hdp_cache_restore(struct knod_gda *g)
+static void knod_gde_hdp_cache_restore(struct knod_gde *g)
 {
 	struct amdgpu_device *adev;
-	struct knod_gda *other;
+	struct knod_gde *other;
 	u32 value;
 
-	mutex_lock(&knod_gda_hdp_lock);
+	mutex_lock(&knod_gde_hdp_lock);
 	if (!g->hdp_cache_disabled)
 		goto out;
-	adev = knod_gda_adev(g);
+	adev = knod_gde_adev(g);
 	list_del_init(&g->hdp_link);
 	g->hdp_cache_disabled = false;
-	list_for_each_entry(other, &knod_gda_hdp_users, hdp_link)
-		if (knod_gda_adev(other) == adev)
+	list_for_each_entry(other, &knod_gde_hdp_users, hdp_link)
+		if (knod_gde_adev(other) == adev)
 			goto out;
 
 	value = RREG32_SOC15_NO_KIQ(HDP, 0, mmHDP_HOST_PATH_CNTL);
@@ -154,7 +154,7 @@ static void knod_gda_hdp_cache_restore(struct knod_gda *g)
 	    g->hdp_restore_read_cache)
 		pr_warn("knod: failed to restore HDP read cache setting\n");
 out:
-	mutex_unlock(&knod_gda_hdp_lock);
+	mutex_unlock(&knod_gde_hdp_lock);
 }
 
 /*
@@ -163,21 +163,21 @@ out:
  * queues are handed over; an MTU raised past it later leaves them unrun.
  * bnxt puts a bigger frame's rest elsewhere: a page.
  */
-static u32 knod_gda_slot_shift(struct knod_gda *g)
+static u32 knod_gde_slot_shift(struct knod_gde *g)
 {
 	u32 need = XDP_PACKET_HEADROOM + NET_IP_ALIGN + VLAN_ETH_HLEN +
 		   VLAN_HLEN + ETH_FCS_LEN +
 		   READ_ONCE(g->knodev->netdev->mtu) +
 		   SKB_DATA_ALIGN(sizeof(struct skb_shared_info));
 
-	if (knod_gda_fmt_bnxt(g->fmt))
+	if (knod_gde_fmt_bnxt(g->fmt))
 		return PAGE_SHIFT;
 	return clamp_t(u32, order_base_2(need), PAGE_SHIFT,
-		       ilog2(KNOD_GDA_SLOT_MAX));
+		       ilog2(KNOD_GDE_SLOT_MAX));
 }
 
 /* No drain on the PASS rings any more before they go. */
-static void knod_gda_pass_unpublish(struct knod_gda *g)
+static void knod_gde_pass_unpublish(struct knod_gde *g)
 {
 	int i;
 
@@ -187,7 +187,7 @@ static void knod_gda_pass_unpublish(struct knod_gda *g)
 	synchronize_net();
 }
 
-static unsigned int knod_gda_active_rxq_count(struct net_device *netdev)
+static unsigned int knod_gde_active_rxq_count(struct net_device *netdev)
 {
 	unsigned int nr_rxq;
 
@@ -208,7 +208,7 @@ static unsigned int knod_gda_active_rxq_count(struct net_device *netdev)
 	return nr_rxq;
 }
 
-static int knod_gda_geometry_check(struct knod *knod, u32 wg_size)
+static int knod_gde_geometry_check(struct knod *knod, u32 wg_size)
 {
 	u32 waves = DIV_ROUND_UP(wg_size, 64);
 	u32 vgpr_waves, topology_waves;
@@ -219,7 +219,7 @@ static int knod_gda_geometry_check(struct knod *knod, u32 wg_size)
 
 	topology_waves = knod->simd_per_cu * knod->max_waves_per_simd;
 	vgpr_waves = knod->vgpr_size_per_cu /
-		(KNOD_GDA_VGPR_COUNT * 64 * sizeof(u32));
+		(KNOD_GDE_VGPR_COUNT * 64 * sizeof(u32));
 	if (waves > min(topology_waves, vgpr_waves)) {
 		pr_warn("knod: a %u-lane workgroup needs %u resident waves, only %u fit\n",
 			wg_size, waves, min(topology_waves, vgpr_waves));
@@ -240,11 +240,11 @@ void knod_kd_clamp_ieee(struct kernel_descriptor *kd, int isa_version)
 	kd->compute_pgm_rsrc1.enable_ieee_mode = 1;
 }
 
-static void knod_gda_write_kd(struct kernel_descriptor *kd, int isa_version)
+static void knod_gde_write_kd(struct kernel_descriptor *kd, int isa_version)
 {
 	memset(kd, 0, sizeof(*kd));
 	kd->kernarg_size = 64;
-	kd->kernel_code_entry_byte_offset = KNOD_GDA_ENTRY_OFFSET;
+	kd->kernel_code_entry_byte_offset = KNOD_GDE_ENTRY_OFFSET;
 
 	/*
 	 * User SGPRs load in this order, disabled ones skipped: private
@@ -270,7 +270,7 @@ static void knod_gda_write_kd(struct kernel_descriptor *kd, int isa_version)
 	}
 
 	kd->compute_pgm_rsrc1.granulated_workitem_vgpr_count =
-		(KNOD_GDA_VGPR_COUNT / 4) - 1;
+		(KNOD_GDE_VGPR_COUNT / 4) - 1;
 	kd->compute_pgm_rsrc1.float_denorm_mode_32 = 3;
 	kd->compute_pgm_rsrc1.float_denorm_mode_16_64 = 3;
 	knod_kd_clamp_ieee(kd, isa_version);
@@ -291,22 +291,22 @@ static void knod_gda_write_kd(struct kernel_descriptor *kd, int isa_version)
 	kd->compute_pgm_rsrc2.enable_vgpr_workitem_id = 1;
 }
 
-static void knod_gda_write_descriptor(struct knod *knod)
+static void knod_gde_write_descriptor(struct knod *knod)
 {
-	knod_gda_write_kd(knod->kernel->kaddr, knod->isa_version);
+	knod_gde_write_kd(knod->kernel->kaddr, knod->isa_version);
 }
 
 /*
  * @size bytes of a kernel's code at a context's kernel object, behind the
- * GDA engine's kernel descriptor: for a standalone context, whose object no
+ * GDE engine's kernel descriptor: for a standalone context, whose object no
  * engine has.  Dispatch it at knod->kernel->gaddr.
  */
 int knod_kernel_install(struct knod *knod, const void *code, u32 size)
 {
-	if (!code || size > knod->kernel->size - KNOD_GDA_ENTRY_OFFSET)
+	if (!code || size > knod->kernel->size - KNOD_GDE_ENTRY_OFFSET)
 		return -EINVAL;
-	knod_gda_write_descriptor(knod);
-	memcpy_toio((void __iomem *)knod->kernel->kaddr + KNOD_GDA_ENTRY_OFFSET,
+	knod_gde_write_descriptor(knod);
+	memcpy_toio((void __iomem *)knod->kernel->kaddr + KNOD_GDE_ENTRY_OFFSET,
 		    code, size);
 	knod_hdp_flush(knod);
 	return 0;
@@ -321,11 +321,11 @@ void knod_hdp_flush(struct knod *knod)
 }
 EXPORT_SYMBOL_GPL(knod_hdp_flush);
 
-static void knod_gda_shader_stop(struct knod_gda *g,
-				 enum knod_gda_stop_reason reason)
+static void knod_gde_shader_stop(struct knod_gde *g,
+				 enum knod_gde_stop_reason reason)
 {
-	struct knod_persistent_mem *mem = knod_gda_mem(g);
-	struct amdgpu_device *adev = knod_gda_adev(g);
+	struct knod_persistent_mem *mem = knod_gde_mem(g);
+	struct amdgpu_device *adev = knod_gde_adev(g);
 	unsigned long deadline;
 	bool warned = false;
 
@@ -336,7 +336,7 @@ static void knod_gda_shader_stop(struct knod_gda *g,
 	writel(1, (void __iomem *)&mem->control.stop);
 	/* Publish CPU BAR writes before the shader consumes them. */
 	wmb();
-	amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
+	amdgpu_device_flush_hdp(knod_gde_adev(g), NULL);
 	deadline = jiffies + msecs_to_jiffies(1000);
 	while (readq((void __iomem *)&mem->terminal.value)) {
 		if (system_state > SYSTEM_RUNNING || adev->in_suspend ||
@@ -354,7 +354,7 @@ static void knod_gda_shader_stop(struct knod_gda *g,
 	g->stop_reasons[reason]++;
 }
 
-static void knod_gda_shader_start(struct knod_gda *g)
+static void knod_gde_shader_start(struct knod_gde *g)
 {
 	struct knod_dispatch_params p = {};
 	u64 completion_signal;
@@ -392,43 +392,43 @@ static void knod_gda_shader_start(struct knod_gda *g)
  * are where the NIC must build them: the regions say so, and the rings it
  * reports are checked against them again before the engine is told.
  */
-static const struct net_dmq_region knod_gda_mlx5_regions[] = {
-	[NET_DMQ_MLX5_RQ]	= { KNOD_GDA_RQ_OFF, KNOD_GDA_RQ_BYTES },
-	[NET_DMQ_MLX5_RX_CQ]	= { KNOD_GDA_CQ_OFF, KNOD_GDA_CQ_BYTES },
-	[NET_DMQ_MLX5_SQ]	= { KNOD_GDA_SQ_OFF, KNOD_GDA_SQ_BYTES },
-	[NET_DMQ_MLX5_TX_CQ]	= { KNOD_GDA_TX_CQ_OFF, KNOD_GDA_TX_CQ_BYTES },
-	[NET_DMQ_MLX5_DBR]	= { KNOD_GDA_DB_OFF, PAGE_SIZE },
+static const struct net_dmq_region knod_gde_mlx5_regions[] = {
+	[NET_DMQ_MLX5_RQ]	= { KNOD_GDE_RQ_OFF, KNOD_GDE_RQ_BYTES },
+	[NET_DMQ_MLX5_RX_CQ]	= { KNOD_GDE_CQ_OFF, KNOD_GDE_CQ_BYTES },
+	[NET_DMQ_MLX5_SQ]	= { KNOD_GDE_SQ_OFF, KNOD_GDE_SQ_BYTES },
+	[NET_DMQ_MLX5_TX_CQ]	= { KNOD_GDE_TX_CQ_OFF, KNOD_GDE_TX_CQ_BYTES },
+	[NET_DMQ_MLX5_DBR]	= { KNOD_GDE_DB_OFF, PAGE_SIZE },
 };
 
-static_assert(ARRAY_SIZE(knod_gda_mlx5_regions) == NET_DMQ_MLX5_RINGS);
+static_assert(ARRAY_SIZE(knod_gde_mlx5_regions) == NET_DMQ_MLX5_RINGS);
 static_assert(NET_DMQ_MLX5_RQ_DBR == KNOD_PERSIST_RING_RQ_DB);
 static_assert(NET_DMQ_MLX5_CQ_DBR == KNOD_PERSIST_RING_CQ_DB);
 static_assert(NET_DMQ_MLX5_SQ_DBR + 4 == KNOD_PERSIST_RING_SQ_DB);
 static_assert(NET_DMQ_MLX5_TX_CQ_DBR == KNOD_PERSIST_RING_TX_CQ_DB);
-static_assert(KNOD_GDA_RQPOS_OFF + KNOD_GDA_RQPOS_BYTES <= KNOD_GDA_SQ_OFF);
+static_assert(KNOD_GDE_RQPOS_OFF + KNOD_GDE_RQPOS_BYTES <= KNOD_GDE_SQ_OFF);
 
 /* bnxt's: the same places, less the doorbell records it has none of. */
-static const struct net_dmq_region knod_gda_bnxt_regions[] = {
-	[NET_DMQ_BNXT_RQ]	= { KNOD_GDA_RQ_OFF, KNOD_GDA_RQ_BYTES },
-	[NET_DMQ_BNXT_RX_CQ]	= { KNOD_GDA_CQ_OFF, KNOD_GDA_CQ_BYTES },
-	[NET_DMQ_BNXT_SQ]	= { KNOD_GDA_SQ_OFF, KNOD_GDA_SQ_BYTES },
-	[NET_DMQ_BNXT_TX_CQ]	= { KNOD_GDA_TX_CQ_OFF, KNOD_GDA_TX_CQ_BYTES },
+static const struct net_dmq_region knod_gde_bnxt_regions[] = {
+	[NET_DMQ_BNXT_RQ]	= { KNOD_GDE_RQ_OFF, KNOD_GDE_RQ_BYTES },
+	[NET_DMQ_BNXT_RX_CQ]	= { KNOD_GDE_CQ_OFF, KNOD_GDE_CQ_BYTES },
+	[NET_DMQ_BNXT_SQ]	= { KNOD_GDE_SQ_OFF, KNOD_GDE_SQ_BYTES },
+	[NET_DMQ_BNXT_TX_CQ]	= { KNOD_GDE_TX_CQ_OFF, KNOD_GDE_TX_CQ_BYTES },
 };
 
-static_assert(ARRAY_SIZE(knod_gda_bnxt_regions) == NET_DMQ_BNXT_RINGS);
+static_assert(ARRAY_SIZE(knod_gde_bnxt_regions) == NET_DMQ_BNXT_RINGS);
 
 /* The engine reads only the formats it was built for. */
-static const struct net_dmq_region *knod_gda_regions(u32 fmt, u32 *nr)
+static const struct net_dmq_region *knod_gde_regions(u32 fmt, u32 *nr)
 {
 	switch (fmt) {
 	case NET_DMQ_FMT_MLX5_CX5:
 	case NET_DMQ_FMT_MLX5_CQE_COMP:
-		*nr = ARRAY_SIZE(knod_gda_mlx5_regions);
-		return knod_gda_mlx5_regions;
+		*nr = ARRAY_SIZE(knod_gde_mlx5_regions);
+		return knod_gde_mlx5_regions;
 	case NET_DMQ_FMT_BNXT_P5:
 	case NET_DMQ_FMT_BNXT_P7:
-		*nr = ARRAY_SIZE(knod_gda_bnxt_regions);
-		return knod_gda_bnxt_regions;
+		*nr = ARRAY_SIZE(knod_gde_bnxt_regions);
+		return knod_gde_bnxt_regions;
 	}
 	return NULL;
 }
@@ -437,7 +437,7 @@ static const struct net_dmq_region *knod_gda_regions(u32 fmt, u32 *nr)
  * The NIC's driver calls this as it activates the queue, and starts the
  * engine after.
  */
-static bool knod_gda_all_up(struct knod_gda *g)
+static bool knod_gde_all_up(struct knod_gde *g)
 {
 	int i;
 
@@ -451,19 +451,19 @@ static bool knod_gda_all_up(struct knod_gda *g)
  * The NIC rebuilt its queues - new channels, a reset - with the interface
  * up all along: the engine back onto them, as an interface up would.
  */
-static void knod_gda_restart(struct work_struct *work)
+static void knod_gde_restart(struct work_struct *work)
 {
-	struct knod_gda *g = container_of(work, struct knod_gda, restart);
+	struct knod_gde *g = container_of(work, struct knod_gde, restart);
 
 	if (READ_ONCE(g->want) && READ_ONCE(g->ready) &&
 	    !READ_ONCE(g->running))
-		knod_gda_start(g->knod);
+		knod_gde_start(g->knod);
 }
 
-static void knod_gda_queue_up(struct net_devmem_queue *q,
+static void knod_gde_queue_up(struct net_devmem_queue *q,
 			      const struct net_dmq_info *info, void *priv)
 {
-	struct knod_gda *g = priv;
+	struct knod_gde *g = priv;
 	u32 i = net_dmq_queue_idx(q);
 
 	if (WARN_ON_ONCE(i >= KNOD_SPSC_MAX))
@@ -472,40 +472,40 @@ static void knod_gda_queue_up(struct net_devmem_queue *q,
 	smp_wmb();	/* the info before up; pairs with the start's read */
 	WRITE_ONCE(g->q[i].up, true);
 	if (READ_ONCE(g->want) && !READ_ONCE(g->running) &&
-	    knod_gda_all_up(g))
+	    knod_gde_all_up(g))
 		schedule_work(&g->restart);
 }
 
 /* Off the queue before the NIC tears it down: the driver stops the engine
  * first, as it brings the interface down; if it did not, stop it here.
  */
-static void knod_gda_queue_down(struct net_devmem_queue *q, void *priv)
+static void knod_gde_queue_down(struct net_devmem_queue *q, void *priv)
 {
-	struct knod_gda *g = priv;
+	struct knod_gde *g = priv;
 	u32 i = net_dmq_queue_idx(q);
 
 	if (i < KNOD_SPSC_MAX)
 		WRITE_ONCE(g->q[i].up, false);
 	if (READ_ONCE(g->running))
-		knod_gda_stop(g->knod);
+		knod_gde_stop(g->knod);
 }
 
-static void knod_gda_queue_dead(struct net_devmem_queue *q, void *priv)
+static void knod_gde_queue_dead(struct net_devmem_queue *q, void *priv)
 {
-	struct knod_gda *g = priv;
+	struct knod_gde *g = priv;
 
 	pr_warn("knod: %s queue %u is gone\n", netdev_name(g->knodev->netdev),
 		net_dmq_queue_idx(q));
-	knod_gda_queue_down(q, priv);
+	knod_gde_queue_down(q, priv);
 }
 
-static const struct net_dmq_ops knod_gda_queue_ops = {
-	.up = knod_gda_queue_up,
-	.down = knod_gda_queue_down,
-	.dead = knod_gda_queue_dead,
+static const struct net_dmq_ops knod_gde_queue_ops = {
+	.up = knod_gde_queue_up,
+	.down = knod_gde_queue_down,
+	.dead = knod_gde_queue_dead,
 };
 
-static int knod_gda_bind(struct knod_gda *g)
+static int knod_gde_bind(struct knod_gde *g)
 {
 	const struct net_dmq_region *regions;
 	struct net_devmem_queue_binding *binding;
@@ -515,29 +515,29 @@ static int knod_gda_bind(struct knod_gda *g)
 	u32 nr_regions, i;
 	int err = 0;
 
-	regions = knod_gda_regions(g->fmt, &nr_regions);
+	regions = knod_gde_regions(g->fmt, &nr_regions);
 	if (!regions)
 		return -EOPNOTSUPP;
 	reqs = kcalloc(g->nr_queues, sizeof(*reqs), GFP_KERNEL);
 	if (!reqs)
 		return -ENOMEM;
 	for (i = 0; i < g->nr_queues; i++) {
-		if (knod->gda_rx[i]->size < KNOD_GDA_RING_BYTES) {
+		if (knod->gde_rx[i]->size < KNOD_GDE_RING_BYTES) {
 			err = -EINVAL;
 			goto out;
 		}
 		reqs[i].idx = i;
-		reqs[i].rings = knod->gda_rx[i]->mem->dmabuf;
+		reqs[i].rings = knod->gde_rx[i]->mem->dmabuf;
 		reqs[i].data = knod->buf[i]->mem->dmabuf;
 		reqs[i].nr_regions = nr_regions;
 		memcpy(reqs[i].region, regions, nr_regions * sizeof(*regions));
-		if (!knod_gda_fmt_bnxt(g->fmt)) {
-			reqs[i].rq_bufs_log = KNOD_GDA_RQ_BUFS_LOG;
+		if (!knod_gde_fmt_bnxt(g->fmt)) {
+			reqs[i].rq_bufs_log = KNOD_GDE_RQ_BUFS_LOG;
 			reqs[i].rq_buf_log = g->slot_shift;
 		}
 	}
 	binding = net_devmem_bind_queues(g->knodev->netdev, reqs,
-					 g->nr_queues, &knod_gda_queue_ops, g,
+					 g->nr_queues, &knod_gde_queue_ops, g,
 					 &extack);
 	if (IS_ERR(binding)) {
 		err = PTR_ERR(binding);
@@ -556,19 +556,19 @@ out:
  * where the regions put them, of sizes the engine's masks and the buffers
  * hold.  A queue that fails is not run.
  */
-static bool knod_gda_queue_ok(struct knod_gda *g, int i)
+static bool knod_gde_queue_ok(struct knod_gde *g, int i)
 {
 	const struct net_dmq_info *info = &g->q[i].info;
 	const struct net_dmq_bnxt *b = (const void *)info->fmt_priv;
 	const struct net_dmq_mlx5 *m = (const void *)info->fmt_priv;
 	const struct net_dmq_region *regions;
-	bool bnxt = knod_gda_fmt_bnxt(g->fmt);
+	bool bnxt = knod_gde_fmt_bnxt(g->fmt);
 	u32 nr, r, entries, posted;
 
 	/* Somewhere to copy what passes to. */
 	if (!g->pass_stage[i])
 		return false;
-	regions = knod_gda_regions(g->fmt, &nr);
+	regions = knod_gde_regions(g->fmt, &nr);
 	if (!regions || info->fmt != g->fmt || info->nr_rings != nr ||
 	    info->data_addr != (bnxt ? NET_DMQ_DATA_BUS : NET_DMQ_DATA_OFFSET))
 		return false;
@@ -599,7 +599,7 @@ static bool knod_gda_queue_ok(struct knod_gda *g, int i)
 			return false;
 	}
 	if (info->ring[bnxt ? NET_DMQ_BNXT_SQ : NET_DMQ_MLX5_SQ].entries >
-	    KNOD_GDA_RQPOS_BYTES / 4)
+	    KNOD_GDE_RQPOS_BYTES / 4)
 		return false;
 	/* Every RX buffer the RQ posts is one of the buffer's. */
 	return posted <= g->knod->buf[i]->size >> g->slot_shift;
@@ -611,9 +611,9 @@ static bool knod_gda_queue_ok(struct knod_gda *g, int i)
  * the entries the NIC's drain takes them from; and SDMA entities of our own
  * for the copies.
  */
-static int knod_gda_pass_init(struct knod_gda *g)
+static int knod_gde_pass_init(struct knod_gde *g)
 {
-	struct amdgpu_device *adev = knod_gda_adev(g);
+	struct amdgpu_device *adev = knod_gde_adev(g);
 	struct page_pool_params pp = {
 		.flags = PP_FLAG_DMA_MAP,
 		.order = g->slot_shift - PAGE_SHIFT,
@@ -623,7 +623,7 @@ static int knod_gda_pass_init(struct knod_gda *g)
 	};
 	struct knod_work_priv *wpriv;
 	struct knod_mem *mem;
-	size_t size = (size_t)KNOD_GDA_PASS_SLOTS << PAGE_SHIFT;
+	size_t size = (size_t)KNOD_GDE_PASS_SLOTS << PAGE_SHIFT;
 	int i, n;
 
 	g->pass_slots = size >> g->slot_shift;
@@ -671,7 +671,7 @@ static int knod_gda_pass_init(struct knod_gda *g)
  * The other way, the drain unpublished first: every job done - its pages
  * filled, its callback run - then what no drain took back to the pools.
  */
-static void knod_gda_pass_exit(struct knod_gda *g)
+static void knod_gde_pass_exit(struct knod_gde *g)
 {
 	struct knod_work_priv *wpriv;
 	struct knod_pass_buf *b;
@@ -709,9 +709,9 @@ static void knod_gda_pass_exit(struct knod_gda *g)
  * A PASS job: the queues of one SDMA entity it took entries of, each with
  * the shader's entries up to @pc and the drain's up to @res once it is done.
  */
-struct knod_gda_pass_job {
+struct knod_gde_pass_job {
 	struct dma_fence_cb cb;
-	struct knod_gda *g;
+	struct knod_gde *g;
 	u32 nq;
 	struct {
 		u32 q, pc, res;
@@ -722,9 +722,9 @@ struct knod_gda_pass_job {
  * Queue @q's entries up to @res the drain's - their pages filled - and the
  * shader's slots up to @pc its own again, copied out of.
  */
-static void knod_gda_pass_deliver(struct knod_gda *g, u32 q, u32 pc, u32 res)
+static void knod_gde_pass_deliver(struct knod_gde *g, u32 q, u32 pc, u32 res)
 {
-	WRITE_ONCE(*knod_gda_pass_cc_ptr(g, q), pc);
+	WRITE_ONCE(*knod_gde_pass_cc_ptr(g, q), pc);
 	/* The pages' contents and entries before the count that hands them
 	 * over, which the drain acquires.
 	 */
@@ -732,14 +732,14 @@ static void knod_gda_pass_deliver(struct knod_gda *g, u32 q, u32 pc, u32 res)
 	knod_dev_pass_kick(g->knodev, q);
 }
 
-static void knod_gda_pass_done(struct dma_fence *f, struct dma_fence_cb *cb)
+static void knod_gde_pass_done(struct dma_fence *f, struct dma_fence_cb *cb)
 {
-	struct knod_gda_pass_job *job = container_of(cb, typeof(*job), cb);
-	struct knod_gda *g = job->g;
+	struct knod_gde_pass_job *job = container_of(cb, typeof(*job), cb);
+	struct knod_gde *g = job->g;
 	u32 i;
 
 	for (i = 0; i < job->nq; i++) {
-		knod_gda_pass_deliver(g, job->part[i].q, job->part[i].pc,
+		knod_gde_pass_deliver(g, job->part[i].q, job->part[i].pc,
 				      job->part[i].res);
 		atomic_dec(&g->pass_qjobs[job->part[i].q]);
 	}
@@ -749,12 +749,12 @@ static void knod_gda_pass_done(struct dma_fence *f, struct dma_fence_cb *cb)
 }
 
 /* How many of queue @q's new entries a job may take now, up to @max. */
-static u32 knod_gda_pass_avail(struct knod_gda *g, u32 q, u32 max)
+static u32 knod_gde_pass_avail(struct knod_gde *g, u32 q, u32 max)
 {
 	/* The drain's entries free once it has let go of their pages. */
 	u32 cc = smp_load_acquire(&g->knodev->wpriv[q].pass_cc);
 
-	return min3(knod_gda_pass_pc(g, q) - g->pass_seen[q], max,
+	return min3(knod_gde_pass_pc(g, q) - g->pass_seen[q], max,
 		    g->pass_slots - (g->pass_res[q] - cc));
 }
 
@@ -764,11 +764,11 @@ static u32 knod_gda_pass_avail(struct knod_gda *g, u32 q, u32 max)
  * AGP aperture.  Returns the entries taken - fewer when pages run out -
  * and adds the copies to *@copies.
  */
-static u32 knod_gda_pass_fill(struct knod_gda *g, struct knod_ksdma_batch *sb,
+static u32 knod_gde_pass_fill(struct knod_gde *g, struct knod_ksdma_batch *sb,
 			      u32 q, u32 n, u32 *copies)
 {
-	struct amdgpu_device *adev = knod_gda_adev(g);
-	const u64 *ring = g->pass_rings->kaddr + knod_gda_pass_ring_off(q);
+	struct amdgpu_device *adev = knod_gde_adev(g);
+	const u64 *ring = g->pass_rings->kaddr + knod_gde_pass_ring_off(q);
 	const u32 mask = g->pass_slots - 1, size = 1U << g->slot_shift;
 	u32 taken = g->pass_seen[q], res = g->pass_res[q], i, slot;
 	struct knod_pass_buf *b;
@@ -786,13 +786,13 @@ static u32 knod_gda_pass_fill(struct knod_gda *g, struct knod_ksdma_batch *sb,
 		b = &g->pass_buf[q][res & mask];
 		b->page = NULL;
 		if (len >= ETH_HLEN && off + len <= size &&
-		    len <= size - KNOD_GDA_PASS_HEAD) {
+		    len <= size - KNOD_GDE_PASS_HEAD) {
 			page = page_pool_alloc_pages(g->pass_pool[q],
 						     GFP_KERNEL | __GFP_NOWARN);
 			if (!page)
 				break;
 			dst = knod_agp_addr(adev, page_pool_get_dma_addr(page) +
-					    KNOD_GDA_PASS_HEAD, len);
+					    KNOD_GDE_PASS_HEAD, len);
 			if (dst == KNOD_AGP_NONE) {
 				page_pool_put_full_page(g->pass_pool[q], page,
 							false);
@@ -801,7 +801,7 @@ static u32 knod_gda_pass_fill(struct knod_gda *g, struct knod_ksdma_batch *sb,
 						((u64)slot << g->slot_shift) + off,
 						dst, len);
 				b->page = page;
-				b->v = (u64)(KNOD_GDA_PASS_HEAD |
+				b->v = (u64)(KNOD_GDE_PASS_HEAD |
 					     (u32)len << 16) << 32 | (u32)v;
 				(*copies)++;
 			}
@@ -820,20 +820,20 @@ static u32 knod_gda_pass_fill(struct knod_gda *g, struct knod_ksdma_batch *sb,
  * its entity, so they complete, and deliver, in order.  Returns how many
  * entries it took.
  */
-#define KNOD_GDA_PASS_JOB_MAX	2048
+#define KNOD_GDE_PASS_JOB_MAX	2048
 
-static u32 knod_gda_pass_job(struct knod_gda *g, int ent)
+static u32 knod_gde_pass_job(struct knod_gde *g, int ent)
 {
 	u32 avail[KNOD_SPSC_MAX], seen[KNOD_SPSC_MAX], res[KNOD_SPSC_MAX];
 	u32 bound = 0, total = 0, copies = 0, part, n, i;
-	struct knod_gda_pass_job *job;
+	struct knod_gde_pass_job *job;
 	struct knod_ksdma_batch sb;
 	struct dma_fence *fence;
 	int q;
 
 	for (q = ent; q < g->nr_queues; q += g->pass_nent) {
 		avail[q] = g->pass_buf[q] ?
-			   knod_gda_pass_avail(g, q, KNOD_GDA_PASS_JOB_MAX -
+			   knod_gde_pass_avail(g, q, KNOD_GDE_PASS_JOB_MAX -
 						     bound) : 0;
 		bound += avail[q];
 	}
@@ -842,7 +842,7 @@ static u32 knod_gda_pass_job(struct knod_gda *g, int ent)
 	job = kmalloc_obj(*job, GFP_KERNEL);
 	if (!job)
 		return 0;
-	if (knod_ksdma_begin(&sb, knod_gda_adev(g), &g->pass_ent[ent], bound,
+	if (knod_ksdma_begin(&sb, knod_gde_adev(g), &g->pass_ent[ent], bound,
 			     0)) {
 		kfree(job);
 		return 0;
@@ -854,7 +854,7 @@ static u32 knod_gda_pass_job(struct knod_gda *g, int ent)
 			continue;
 		seen[q] = g->pass_seen[q];
 		res[q] = g->pass_res[q];
-		n = knod_gda_pass_fill(g, &sb, q, avail[q], &copies);
+		n = knod_gde_pass_fill(g, &sb, q, avail[q], &copies);
 		if (!n)
 			continue;
 		total += n;
@@ -877,7 +877,7 @@ static u32 knod_gda_pass_job(struct knod_gda *g, int ent)
 				g->pass_res[q] = res[q];
 				continue;
 			}
-			knod_gda_pass_deliver(g, q, job->part[part].pc,
+			knod_gde_pass_deliver(g, q, job->part[part].pc,
 					      job->part[part].res);
 		}
 		kfree(job);
@@ -887,25 +887,25 @@ static u32 knod_gda_pass_job(struct knod_gda *g, int ent)
 	for (i = 0; i < job->nq; i++)
 		atomic_inc(&g->pass_qjobs[job->part[i].q]);
 	fence = knod_ksdma_submit(&sb);
-	if (dma_fence_add_callback(fence, &job->cb, knod_gda_pass_done))
-		knod_gda_pass_done(fence, &job->cb);
+	if (dma_fence_add_callback(fence, &job->cb, knod_gde_pass_done))
+		knod_gde_pass_done(fence, &job->cb);
 	dma_fence_put(fence);
 	return total;
 }
 
 /* Every queue's new PASS entries, a job an SDMA entity.  How many it took. */
-static u32 knod_gda_pass_sdma(struct knod_gda *g)
+static u32 knod_gde_pass_sdma(struct knod_gde *g)
 {
 	u32 total = 0, n;
 	int ent;
 
 	for (ent = 0; ent < g->pass_nent; ent++)
-		while ((n = knod_gda_pass_job(g, ent)))
+		while ((n = knod_gde_pass_job(g, ent)))
 			total += n;
 	return total;
 }
 
-static int knod_gda_rings_init(struct knod_gda *g)
+static int knod_gde_rings_init(struct knod_gde *g)
 {
 	struct knod *knod = g->knod;
 	struct knod_bpf_param *param;
@@ -914,8 +914,8 @@ static int knod_gda_rings_init(struct knod_gda *g)
 	u64 *tbl;
 	int i, n, err;
 
-	g->slot_shift = knod_gda_slot_shift(g);
-	g->htx_slots = KNOD_GDA_HTX_SLOTS >> (g->slot_shift - PAGE_SHIFT);
+	g->slot_shift = knod_gde_slot_shift(g);
+	g->htx_slots = KNOD_GDE_HTX_SLOTS >> (g->slot_shift - PAGE_SHIFT);
 	if (g->slot_shift != PAGE_SHIFT)
 		pr_info("knod: %s RX buffers of %u bytes for MTU %u\n",
 			netdev_name(g->knodev->netdev), 1U << g->slot_shift,
@@ -936,7 +936,7 @@ static int knod_gda_rings_init(struct knod_gda *g)
 	/* The shader writes the PASS rings, the host reads them a packet at a
 	 * time: in VRAM every one of those reads crosses the link uncached.
 	 */
-	mem = knod_alloc_mem(knod, knod_gda_pass_ring_off(g->nr_queues),
+	mem = knod_alloc_mem(knod, knod_gde_pass_ring_off(g->nr_queues),
 			     KFD_IOC_ALLOC_MEM_FLAGS_GTT |
 			     KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
 			     KFD_IOC_ALLOC_MEM_FLAGS_COHERENT);
@@ -944,11 +944,11 @@ static int knod_gda_rings_init(struct knod_gda *g)
 		return -ENOMEM;
 	memset(mem->kaddr, 0, mem->size);
 	g->pass_rings = mem;
-	err = knod_gda_pass_init(g);
+	err = knod_gde_pass_init(g);
 	if (err)
 		return err;
 
-	err = knod_gda_bind(g);
+	err = knod_gde_bind(g);
 	if (err)
 		return err;
 
@@ -984,7 +984,7 @@ static int knod_gda_rings_init(struct knod_gda *g)
 
 		/* The queue's round of IPsec jobs, for an engine that has. */
 		mem = knod_alloc_mem(knod, roundup_pow_of_two(PAGE_ALIGN(
-				sizeof(struct knod_persistent_gda_jobs))),
+				sizeof(struct knod_persistent_gde_jobs))),
 				KFD_IOC_ALLOC_MEM_FLAGS_VRAM |
 				KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE);
 		if (IS_ERR_OR_NULL(mem))
@@ -994,36 +994,36 @@ static int knod_gda_rings_init(struct knod_gda *g)
 		g->buf_mc[i] = kvmalloc_array(pages, sizeof(u64), GFP_KERNEL);
 		if (!g->buf_mc[i])
 			return -ENOMEM;
-		err = knod_vram_mc_table(knod_gda_adev(g), knod->buf[i],
+		err = knod_vram_mc_table(knod_gde_adev(g), knod->buf[i],
 					 g->buf_mc[i], pages);
 		if (err) {
 			pr_warn("knod: queue %d: RX buffer not in VRAM: %d\n",
 				i, err);
 			return err;
 		}
-		g->htx_pc_mc[i] = knod_vram_mc(knod_gda_adev(g), g->control,
-				offsetof(struct knod_persistent_mem, control.gda) +
-				i * sizeof(struct knod_persistent_gda) +
-				offsetof(struct knod_persistent_gda, htx_pc));
+		g->htx_pc_mc[i] = knod_vram_mc(knod_gde_adev(g), g->control,
+				offsetof(struct knod_persistent_mem, control.gde) +
+				i * sizeof(struct knod_persistent_gde) +
+				offsetof(struct knod_persistent_gde, htx_pc));
 		if (!g->htx_pc_mc[i])
 			return -EINVAL;
 
-		mem = knod_alloc_mem(knod, KNOD_GDA_HTX_BYTES,
+		mem = knod_alloc_mem(knod, KNOD_GDE_HTX_BYTES,
 				     KFD_IOC_ALLOC_MEM_FLAGS_GTT |
 				     KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
 				     KFD_IOC_ALLOC_MEM_FLAGS_COHERENT);
 		if (IS_ERR_OR_NULL(mem))
 			return -ENOMEM;
-		memset(mem->kaddr + KNOD_GDA_HTX_RING_OFF, 0,
-		       mem->size - KNOD_GDA_HTX_RING_OFF);
+		memset(mem->kaddr + KNOD_GDE_HTX_RING_OFF, 0,
+		       mem->size - KNOD_GDE_HTX_RING_OFF);
 		g->htx[i] = mem;
 	}
 	return 0;
 }
 
-static void knod_gda_htx_reap(struct knod_gda *g);
+static void knod_gde_htx_reap(struct knod_gde *g);
 
-static void knod_gda_rings_exit(struct knod_gda *g)
+static void knod_gde_rings_exit(struct knod_gde *g)
 {
 	struct task_struct *task = g->htx_task;
 	int i;
@@ -1042,7 +1042,7 @@ static void knod_gda_rings_exit(struct knod_gda *g)
 		dma_fence_put(g->htx_last[g->htx_nent]);
 		g->htx_last[g->htx_nent] = NULL;
 	}
-	knod_gda_htx_reap(g);
+	knod_gde_htx_reap(g);
 	for (i = 0; i < KNOD_SPSC_MAX; i++)
 		skb_queue_purge(&g->htx_backlog[i]);
 
@@ -1065,8 +1065,8 @@ static void knod_gda_rings_exit(struct knod_gda *g)
 			knod_free_mem(g->knod, g->jobs[i]);
 		g->jobs[i] = NULL;
 	}
-	knod_gda_pass_unpublish(g);
-	knod_gda_pass_exit(g);
+	knod_gde_pass_unpublish(g);
+	knod_gde_pass_exit(g);
 	if (g->pass_rings)
 		knod_free_mem(g->knod, g->pass_rings);
 	g->pass_rings = NULL;
@@ -1075,7 +1075,7 @@ static void knod_gda_rings_exit(struct knod_gda *g)
 	g->param = NULL;
 }
 
-static void knod_gda_unmap_doorbell(struct knod_gda *g, int i)
+static void knod_gde_unmap_doorbell(struct knod_gde *g, int i)
 {
 	if (g->db_mem[i])
 		knod_free_mem(g->knod, g->db_mem[i]);
@@ -1084,12 +1084,12 @@ static void knod_gda_unmap_doorbell(struct knod_gda *g, int i)
 	g->db_phys[i] = 0;
 }
 
-static void knod_gda_unmap_doorbells(struct knod_gda *g)
+static void knod_gde_unmap_doorbells(struct knod_gde *g)
 {
 	int i;
 
 	for (i = 0; i < KNOD_SPSC_MAX; i++)
-		knod_gda_unmap_doorbell(g, i);
+		knod_gde_unmap_doorbell(g, i);
 }
 
 /*
@@ -1099,7 +1099,7 @@ static void knod_gda_unmap_doorbells(struct knod_gda *g)
  * mapped again only if it did.  A queue with none keeps a zero entry, and
  * its XDP_TX drops.
  */
-static void knod_gda_map_doorbells(struct knod_gda *g)
+static void knod_gde_map_doorbells(struct knod_gde *g)
 {
 	struct knod_mem *mem;
 	phys_addr_t phys;
@@ -1116,7 +1116,7 @@ static void knod_gda_map_doorbells(struct knod_gda *g)
 		if (phys == g->db_phys[i])
 			continue;
 
-		knod_gda_unmap_doorbell(g, i);
+		knod_gde_unmap_doorbell(g, i);
 		if (!phys)
 			continue;
 		mem = knod_map_mmio(g->knod, phys & PAGE_MASK, PAGE_SIZE);
@@ -1134,10 +1134,10 @@ static void knod_gda_map_doorbells(struct knod_gda *g)
 /* As many offsets, up to eight, as leave the furthest frame in its page;
  * a power of two of them, so the shader masks.
  */
-static void knod_gda_stagger_init(struct knod_gda *g,
-				  struct knod_persistent_gda *e, u32 bounds)
+static void knod_gde_stagger_init(struct knod_gde *g,
+				  struct knod_persistent_gde *e, u32 bounds)
 {
-	u32 stride = READ_ONCE(knod_gda_stagger), size = 1U << g->slot_shift;
+	u32 stride = READ_ONCE(knod_gde_stagger), size = 1U << g->slot_shift;
 	u32 frame = bounds >> 16, n;
 
 	e->stagger = 0;
@@ -1152,8 +1152,8 @@ static void knod_gda_stagger_init(struct knod_gda *g,
 /* mlx5's entry, out of what the NIC said; the RX bounds back.  sq is the
  * SQ's offset in the ring buffer, zero for none.
  */
-static u32 knod_gda_entry_mlx5(struct knod_gda *g,
-			       struct knod_persistent_gda *e,
+static u32 knod_gde_entry_mlx5(struct knod_gde *g,
+			       struct knod_persistent_gde *e,
 			       const struct net_dmq_info *info)
 {
 	const struct net_dmq_mlx5 *m = (const void *)info->fmt_priv;
@@ -1177,8 +1177,8 @@ static u32 knod_gda_entry_mlx5(struct knod_gda *g,
 /* bnxt's: no keys, every ring's doorbell value instead, and an RQ with more
  * entries than are ever posted.  Its SQ id may be zero: it is the SQ's key.
  */
-static u32 knod_gda_entry_bnxt(struct knod_gda *g,
-			       struct knod_persistent_gda *e,
+static u32 knod_gde_entry_bnxt(struct knod_gde *g,
+			       struct knod_persistent_gde *e,
 			       const struct net_dmq_info *info)
 {
 	const struct net_dmq_bnxt *b = (const void *)info->fmt_priv;
@@ -1206,8 +1206,8 @@ static u32 knod_gda_entry_bnxt(struct knod_gda *g,
 /* Host TX from the RX buffer's pages past the RQ's, as many as the SQ has
  * entries or more; none if there are not.
  */
-static void knod_gda_htx_init(struct knod_gda *g, int i,
-			      struct knod_persistent_gda *e)
+static void knod_gde_htx_init(struct knod_gde *g, int i,
+			      struct knod_persistent_gde *e)
 {
 	u32 pool = 1U << e->rq_log;
 	u32 slots = g->knod->buf[i]->size >> g->slot_shift;
@@ -1243,7 +1243,7 @@ struct knod_htx_cb {
 #define KNOD_HTX_CB(skb)	((struct knod_htx_cb *)(skb)->cb)
 
 /* A frame that did not make it to the GPU: dropped, never sent as it is. */
-static void knod_gda_xmit_drop(struct sk_buff *skb)
+static void knod_gde_xmit_drop(struct sk_buff *skb)
 {
 	dev_core_stats_tx_dropped_inc(skb->dev);
 	kfree_skb(skb);
@@ -1258,7 +1258,7 @@ static void knod_gda_xmit_drop(struct sk_buff *skb)
  * @skb to send on queue @q from the shader, as @d says, or as it is: taken,
  * and left for the worker to move to the GPU.
  */
-void knod_gda_xmit_skb(struct knod_gda *g, u32 q, struct sk_buff *skb,
+void knod_gde_xmit_skb(struct knod_gde *g, u32 q, struct sk_buff *skb,
 		       const struct knod_htx_desc *d)
 {
 	u32 size = 1U << g->slot_shift, segs = 1, mss;
@@ -1290,7 +1290,7 @@ void knod_gda_xmit_skb(struct knod_gda *g, u32 q, struct sk_buff *skb,
 	wake_up_process(g->htx_task);
 	return;
 drop:
-	knod_gda_xmit_drop(skb);
+	knod_gde_xmit_drop(skb);
 }
 
 /* Frames a job takes, and pieces of them: a frame is a page or less.  The
@@ -1311,7 +1311,7 @@ drop:
  */
 struct knod_htx_batch {
 	struct dma_fence_cb cb;
-	struct knod_gda *g;
+	struct knod_gde *g;
 	struct llist_node node;
 	u64 submitted, done;	/* debug: ktime ns */
 	struct dma_fence *fence;
@@ -1354,7 +1354,7 @@ static void knod_htx_batch_free(struct knod_htx_batch *b)
 static void knod_htx_batch_done(struct dma_fence *f, struct dma_fence_cb *cb)
 {
 	struct knod_htx_batch *b = container_of(cb, struct knod_htx_batch, cb);
-	struct knod_gda *g = b->g;
+	struct knod_gde *g = b->g;
 	struct task_struct *task;
 
 	if (!f) {
@@ -1375,7 +1375,7 @@ static void knod_htx_batch_done(struct dma_fence *f, struct dma_fence_cb *cb)
 }
 
 /* The jobs done since last time: their frames let go of. */
-static void knod_gda_htx_reap(struct knod_gda *g)
+static void knod_gde_htx_reap(struct knod_gde *g)
 {
 	struct knod_htx_batch *b, *t;
 
@@ -1387,7 +1387,7 @@ static void knod_gda_htx_reap(struct knod_gda *g)
  * @len bytes from @src to an RX buffer at @off, its pages' addresses @mc:
  * a copy each run of them contiguous in VRAM.
  */
-static void knod_gda_htx_copy(struct knod_ksdma_batch *sb, const u64 *mc,
+static void knod_gde_htx_copy(struct knod_ksdma_batch *sb, const u64 *mc,
 			      u32 off, u64 src, u32 len)
 {
 	u32 end = off + len, first, p, run;
@@ -1405,9 +1405,9 @@ static void knod_gda_htx_copy(struct knod_ksdma_batch *sb, const u64 *mc,
 }
 
 /* Slots queue @q's host TX ring has free. */
-static u32 knod_gda_htx_room(struct knod_gda *g, int q)
+static u32 knod_gde_htx_room(struct knod_gde *g, int q)
 {
-	void *ctl = g->htx[q]->kaddr + knod_gda_htx_ctl_off(g);
+	void *ctl = g->htx[q]->kaddr + knod_gde_htx_ctl_off(g);
 
 	return g->htx_slots - (*(u32 *)(ctl + KNOD_PERSIST_HTX_PC) -
 			       READ_ONCE(*(u32 *)(ctl + KNOD_PERSIST_HTX_CC)));
@@ -1417,7 +1417,7 @@ static u32 knod_gda_htx_room(struct knod_gda *g, int q)
  * @len bytes of skb @k of @b from byte @from to an RX buffer at @off, its
  * pages' addresses @mc: a copy each piece of the skb it spans.
  */
-static void knod_gda_htx_range(struct knod_ksdma_batch *sb,
+static void knod_gde_htx_range(struct knod_ksdma_batch *sb,
 			       struct knod_htx_batch *b, u32 k, const u64 *mc,
 			       u32 off, u32 from, u32 len)
 {
@@ -1429,7 +1429,7 @@ static void knod_gda_htx_range(struct knod_ksdma_batch *sb,
 			continue;
 		}
 		run = min(len, b->seg[j].len - from);
-		knod_gda_htx_copy(sb, mc, off,
+		knod_gde_htx_copy(sb, mc, off,
 				  knod_agp_addr(b->adev, b->seg[j].dma,
 						b->seg[j].len) + from, run);
 		off += run;
@@ -1444,13 +1444,13 @@ static void knod_gda_htx_range(struct knod_ksdma_batch *sb,
  * its share of the payload, its length with the trailer and ICV the engine
  * adds.
  */
-static void knod_gda_htx_frame(struct knod_gda *g, struct knod_ksdma_batch *sb,
+static void knod_gde_htx_frame(struct knod_gde *g, struct knod_ksdma_batch *sb,
 			       struct knod_htx_batch *b, u32 i, u32 k)
 {
 	u32 r = g->slot_shift - PAGE_SHIFT, q = b->fq[i], s = b->fskb[i];
 	const struct knod_htx_desc *d = &KNOD_HTX_CB(b->skb[s])->d;
 	u32 seg = b->fseg[i], len = b->skb[s]->len, mss, chunk, pay, pad;
-	u64 *ring = g->htx[q]->kaddr + KNOD_GDA_HTX_RING_OFF;
+	u64 *ring = g->htx[q]->kaddr + KNOD_GDE_HTX_RING_OFF;
 	u64 meta = d->meta, x = d->x;
 	const u64 *mc;
 	u32 page;
@@ -1459,12 +1459,12 @@ static void knod_gda_htx_frame(struct knod_gda *g, struct knod_ksdma_batch *sb,
 	mc = g->buf_mc[q] + ((size_t)page << r);
 	ring += (k & (g->htx_slots - 1)) * (KNOD_PERSIST_HTX_ENTRY / 8);
 	if (!(meta & KNOD_PERSIST_HTX_GSO)) {
-		knod_gda_htx_range(sb, b, s, mc, 0, 0, len);
+		knod_gde_htx_range(sb, b, s, mc, 0, 0, len);
 	} else {
 		mss = KNOD_PERSIST_HTX_MSS(x);
 		chunk = min(mss, len - d->hdr - seg * mss);
-		knod_gda_htx_range(sb, b, s, mc, 0, 0, d->hdr);
-		knod_gda_htx_range(sb, b, s, mc, d->hdr, d->hdr + seg * mss,
+		knod_gde_htx_range(sb, b, s, mc, 0, 0, d->hdr);
+		knod_gde_htx_range(sb, b, s, mc, d->hdr, d->hdr + seg * mss,
 				   chunk);
 		/* The ESP payload past the IV, padded to four with its
 		 * trailer's two bytes.
@@ -1489,9 +1489,9 @@ static void knod_gda_htx_frame(struct knod_gda *g, struct knod_ksdma_batch *sb,
  * there.  One job for them all, not one a queue: a job's cost is mostly its
  * own, not its frames'.  False when nothing more can go now.
  */
-static bool knod_gda_htx_sdma(struct knod_gda *g, int ent)
+static bool knod_gde_htx_sdma(struct knod_gde *g, int ent)
 {
-	struct amdgpu_device *adev = knod_gda_adev(g);
+	struct amdgpu_device *adev = knod_gde_adev(g);
 	u32 r = g->slot_shift - PAGE_SHIFT, copies = 0;
 	u32 room, i, j, k, segs, start, nq = 0;
 	struct knod_ksdma_batch sb;
@@ -1511,7 +1511,7 @@ static bool knod_gda_htx_sdma(struct knod_gda *g, int ent)
 	for (q = ent; q < g->nr_queues && !any; q += g->htx_nent)
 		any = READ_ONCE(g->htx_on[q]) && READ_ONCE(g->q[q].up) &&
 		      !skb_queue_empty(&g->htx_backlog[q]) &&
-		      knod_gda_htx_room(g, q);
+		      knod_gde_htx_room(g, q);
 	if (!any)
 		return false;
 	b = kvmalloc_obj(*b, GFP_KERNEL);
@@ -1528,7 +1528,7 @@ static bool knod_gda_htx_sdma(struct knod_gda *g, int ent)
 	     q += g->htx_nent) {
 		if (!READ_ONCE(g->htx_on[q]) || !READ_ONCE(g->q[q].up))
 			continue;
-		room = knod_gda_htx_room(g, q);
+		room = knod_gde_htx_room(g, q);
 		start = b->n;
 		while ((skb = skb_peek(&g->htx_backlog[q]))) {
 			segs = KNOD_HTX_CB(skb)->segs;
@@ -1540,7 +1540,7 @@ static bool knod_gda_htx_sdma(struct knod_gda *g, int ent)
 				break;
 			skb = skb_dequeue(&g->htx_backlog[q]);
 			if (knod_agp_map_skb(adev, skb, &m)) {
-				knod_gda_xmit_drop(skb);
+				knod_gde_xmit_drop(skb);
 				continue;
 			}
 			if (b->nseg + m.n > KNOD_HTX_SDMA_SEGS) {
@@ -1581,10 +1581,10 @@ static bool knod_gda_htx_sdma(struct knod_gda *g, int ent)
 
 	for (i = 0, start = 0; i < b->n; i++) {
 		q = b->fq[i];
-		pc = g->htx[q]->kaddr + knod_gda_htx_ctl_off(g) +
+		pc = g->htx[q]->kaddr + knod_gde_htx_ctl_off(g) +
 		     KNOD_PERSIST_HTX_PC;
 		k = *pc + i - start;
-		knod_gda_htx_frame(g, &sb, b, i, k);
+		knod_gde_htx_frame(g, &sb, b, i, k);
 		/* The queue's last frame, or every so many of them. */
 		if ((i + 1 - start) % KNOD_HTX_SDMA_STEP == 0 ||
 		    i + 1 == b->n || b->fq[i + 1] != q)
@@ -1616,9 +1616,9 @@ static bool knod_gda_htx_sdma(struct knod_gda *g, int ent)
 }
 
 /* An SDMA entity of our own on each of the kernel's SDMA rings. */
-static int knod_gda_htx_entities(struct knod_gda *g)
+static int knod_gde_htx_entities(struct knod_gde *g)
 {
-	int n = knod_ksdma_entities_init(knod_gda_adev(g), g->htx_ent,
+	int n = knod_ksdma_entities_init(knod_gde_adev(g), g->htx_ent,
 					 KNOD_HTX_SDMA_RINGS);
 
 	if (n < 0)
@@ -1628,7 +1628,7 @@ static int knod_gda_htx_entities(struct knod_gda *g)
 }
 
 /* Whether any queue has frames waiting for the worker. */
-static bool knod_gda_htx_waiting(struct knod_gda *g)
+static bool knod_gde_htx_waiting(struct knod_gde *g)
 {
 	int q;
 
@@ -1646,9 +1646,9 @@ static bool knod_gda_htx_waiting(struct knod_gda *g)
  * that come one at a time, ACKs, would otherwise wait for it to wake.  A
  * queue whose ring is full waits for the shader to take some.
  */
-static int knod_gda_htx_thread(void *data)
+static int knod_gde_htx_thread(void *data)
 {
-	struct knod_gda *g = data;
+	struct knod_gde *g = data;
 	bool moved, waiting;
 	unsigned int i;
 	u64 until;
@@ -1656,14 +1656,14 @@ static int knod_gda_htx_thread(void *data)
 
 	while (!kthread_should_stop()) {
 		moved = false;
-		knod_gda_htx_reap(g);
+		knod_gde_htx_reap(g);
 		for (q = 0; q < g->nr_queues; q++)
 			if (!READ_ONCE(g->htx_on[q]) || !READ_ONCE(g->q[q].up))
 				skb_queue_purge(&g->htx_backlog[q]);
 		for (q = 0; q < g->htx_nent; q++)
-			while (knod_gda_htx_sdma(g, q))
+			while (knod_gde_htx_sdma(g, q))
 				moved = true;
-		waiting = knod_gda_htx_waiting(g);
+		waiting = knod_gde_htx_waiting(g);
 		if (waiting) {
 			if (!moved)
 				usleep_range(10, 20);
@@ -1673,7 +1673,7 @@ static int knod_gda_htx_thread(void *data)
 		 * what the spin cost.
 		 */
 		until = ktime_get_ns() + KNOD_HTX_SPIN_NS;
-		for (i = 1; !knod_gda_htx_waiting(g) &&
+		for (i = 1; !knod_gde_htx_waiting(g) &&
 			    llist_empty(&g->htx_done) && !kthread_should_stop();
 		     i++) {
 			if (!(i & 63) && ktime_get_ns() >= until)
@@ -1681,7 +1681,7 @@ static int knod_gda_htx_thread(void *data)
 			cpu_relax();
 		}
 		set_current_state(TASK_INTERRUPTIBLE);
-		if (!knod_gda_htx_waiting(g) && llist_empty(&g->htx_done) &&
+		if (!knod_gde_htx_waiting(g) && llist_empty(&g->htx_done) &&
 		    !kthread_should_stop())
 			schedule();
 		__set_current_state(TASK_RUNNING);
@@ -1690,12 +1690,12 @@ static int knod_gda_htx_thread(void *data)
 }
 
 /* What the shader reads for each queue whose rings the NIC gave us. */
-static void knod_gda_rings_control(struct knod_gda *g,
+static void knod_gde_rings_control(struct knod_gde *g,
 				   struct knod_persistent_mem *mem)
 {
 	struct knod_bpf_param *param = g->param->kaddr;
 	struct knod *knod = g->knod;
-	struct knod_persistent_gda entry, *e = &entry;
+	struct knod_persistent_gde entry, *e = &entry;
 	void __iomem *dst;
 	u32 bounds;
 	int i;
@@ -1703,96 +1703,96 @@ static void knod_gda_rings_control(struct knod_gda *g,
 	for (i = 0; i < g->nr_queues; i++) {
 		const struct net_dmq_info *info = &g->q[i].info;
 
-		dst = (void __iomem *)&mem->control.gda[i];
+		dst = (void __iomem *)&mem->control.gde[i];
 		memcpy_fromio(e, dst, sizeof(*e));
 		e->live = 0;
 		if (!READ_ONCE(g->q[i].up)) {
 			pr_info("knod: queue %d receive rings not ours\n", i);
 			WRITE_ONCE(g->htx_on[i], false);
-			writel(0, (void __iomem *)&mem->control.gda[i].live);
+			writel(0, (void __iomem *)&mem->control.gde[i].live);
 			continue;
 		}
-		smp_rmb();	/* pairs with knod_gda_queue_up() */
-		if (!knod_gda_queue_ok(g, i)) {
+		smp_rmb();	/* pairs with knod_gde_queue_up() */
+		if (!knod_gde_queue_ok(g, i)) {
 			pr_warn("knod: queue %d rings are not where the engine reads them\n",
 				i);
 			WRITE_ONCE(g->htx_on[i], false);
-			writel(0, (void __iomem *)&mem->control.gda[i].live);
+			writel(0, (void __iomem *)&mem->control.gde[i].live);
 			continue;
 		}
-		e->ring = knod->gda_rx[i]->gaddr;
+		e->ring = knod->gde_rx[i]->gaddr;
 		e->rx_dma = g->rx_dma[i]->gaddr;
 		e->gen = info->gen;
-		if (knod_gda_fmt_bnxt(g->fmt))
-			bounds = knod_gda_entry_bnxt(g, e, info);
+		if (knod_gde_fmt_bnxt(g->fmt))
+			bounds = knod_gde_entry_bnxt(g, e, info);
 		else
-			bounds = knod_gda_entry_mlx5(g, e, info);
+			bounds = knod_gde_entry_mlx5(g, e, info);
 		/* The MTU raised since the buffers were laid out. */
 		if ((bounds >> 16) > 1U << g->slot_shift) {
 			pr_warn("knod: queue %d frames of %u bytes past RX buffers of %u: attach again\n",
 				i, bounds >> 16, 1U << g->slot_shift);
 			WRITE_ONCE(g->htx_on[i], false);
-			writel(0, (void __iomem *)&mem->control.gda[i].live);
+			writel(0, (void __iomem *)&mem->control.gde[i].live);
 			continue;
 		}
-		knod_gda_stagger_init(g, e, bounds);
+		knod_gde_stagger_init(g, e, bounds);
 		/* pass_pc carries over, as ci does: what the host is still
 		 * to deliver was copied out already.
 		 */
-		e->pass_ring = g->pass_rings->gaddr + knod_gda_pass_ring_off(i);
+		e->pass_ring = g->pass_rings->gaddr + knod_gde_pass_ring_off(i);
 		e->pass_stage = g->pass_stage[i]->gaddr;
 		e->pass_mask = g->pass_slots - 1;
-		knod_gda_pass_publish(g, i);
+		knod_gde_pass_publish(g, i);
 		e->rx_base = knod->buf[i]->gaddr;
 		/* The SQ rings at the doorbell: without one, XDP_TX drops. */
 		e->tx_gen = info->gen;
 		if (e->sq && g->db_gaddr[i]) {
-			e->sq += knod->gda_rx[i]->gaddr;
+			e->sq += knod->gde_rx[i]->gaddr;
 		} else {
 			pr_info("knod: queue %d XDP SQ not ours (sqn %u db %llx), XDP_TX drops\n",
 				i, e->sqn, g->db_gaddr[i]);
 			e->sq = 0;
 		}
-		knod_gda_htx_init(g, i, e);
+		knod_gde_htx_init(g, i, e);
 		/* ci, posted_gen and pause_ack are the shader's; a ring of a
 		 * new generation is how it knows to drop them.
 		 */
 		e->live = 1;
 		writel(bounds, (void __iomem *)&param->queues[i].rx_bounds);
 		/* Preserve shader-owned state. */
-		memcpy_toio(dst, e, offsetof(struct knod_persistent_gda, packets));
-		memcpy_toio(dst + offsetof(struct knod_persistent_gda, rq_log),
-			    &e->rq_log, offsetof(struct knod_persistent_gda, ci) -
-			    offsetof(struct knod_persistent_gda, rq_log));
-		memcpy_toio(dst + offsetof(struct knod_persistent_gda, sq),
-			    &e->sq, offsetof(struct knod_persistent_gda, tx_packets) -
-			    offsetof(struct knod_persistent_gda, sq));
-		memcpy_toio(dst + offsetof(struct knod_persistent_gda, stagger),
-			    &e->stagger, offsetof(struct knod_persistent_gda, pass_pc) -
-			    offsetof(struct knod_persistent_gda, stagger));
-		memcpy_toio(dst + offsetof(struct knod_persistent_gda, htx),
-			    &e->htx, offsetof(struct knod_persistent_gda, htx_pc) -
-			    offsetof(struct knod_persistent_gda, htx));
+		memcpy_toio(dst, e, offsetof(struct knod_persistent_gde, packets));
+		memcpy_toio(dst + offsetof(struct knod_persistent_gde, rq_log),
+			    &e->rq_log, offsetof(struct knod_persistent_gde, ci) -
+			    offsetof(struct knod_persistent_gde, rq_log));
+		memcpy_toio(dst + offsetof(struct knod_persistent_gde, sq),
+			    &e->sq, offsetof(struct knod_persistent_gde, tx_packets) -
+			    offsetof(struct knod_persistent_gde, sq));
+		memcpy_toio(dst + offsetof(struct knod_persistent_gde, stagger),
+			    &e->stagger, offsetof(struct knod_persistent_gde, pass_pc) -
+			    offsetof(struct knod_persistent_gde, stagger));
+		memcpy_toio(dst + offsetof(struct knod_persistent_gde, htx),
+			    &e->htx, offsetof(struct knod_persistent_gde, htx_pc) -
+			    offsetof(struct knod_persistent_gde, htx));
 	}
-	writeq(g->param->gaddr, (void __iomem *)&mem->control.gda_param);
-	writel(g->lds_bytes, (void __iomem *)&mem->control.gda_lds);
-	writel(g->waves, (void __iomem *)&mem->control.gda_waves);
+	writeq(g->param->gaddr, (void __iomem *)&mem->control.gde_param);
+	writel(g->lds_bytes, (void __iomem *)&mem->control.gde_lds);
+	writel(g->waves, (void __iomem *)&mem->control.gde_waves);
 	writeq(g->ipsec_sa, (void __iomem *)&mem->control.ipsec_sa);
 	writeq(g->ipsec_ttab, (void __iomem *)&mem->control.ipsec_ttab);
 	writel(g->ipsec_sa_mask, (void __iomem *)&mem->control.ipsec_sa_mask);
-	writeq(g->claim ? g->knod->kernel->gaddr + KNOD_GDA_ENTRY_OFFSET +
+	writeq(g->claim ? g->knod->kernel->gaddr + KNOD_GDE_ENTRY_OFFSET +
 			  g->claim_off : 0,
-	       (void __iomem *)&mem->control.gda_claim);
+	       (void __iomem *)&mem->control.gde_claim);
 }
 
 /*
  * Whether @n workgroups of @waves waves and @lds bytes each fit one CU.
  */
-static bool knod_gda_cu_fits(struct knod *knod, u32 n, u32 waves, u32 lds)
+static bool knod_gde_cu_fits(struct knod *knod, u32 n, u32 waves, u32 lds)
 {
 	return n * lds <= knod->lds_size &&
 	       n * waves <= knod->simd_per_cu * knod->max_waves_per_simd &&
-	       n * waves * KNOD_GDA_VGPR_COUNT * 64 * sizeof(u32) <=
+	       n * waves * KNOD_GDE_VGPR_COUNT * 64 * sizeof(u32) <=
 	       knod->vgpr_size_per_cu;
 }
 
@@ -1805,22 +1805,22 @@ static bool knod_gda_cu_fits(struct knod *knod, u32 n, u32 waves, u32 lds)
  * workgroup of either taking a CU whole.  None: no pool can run with this
  * program.
  */
-static u32 knod_gda_pool_size(struct knod_gda *g,
-			      const struct knod_gda_engine *engine,
+static u32 knod_gde_pool_size(struct knod_gde *g,
+			      const struct knod_gde_engine *engine,
 			      u32 lds_bytes)
 {
 	u32 queue_lds = lds_bytes + engine->lds_bytes, waves = g->waves;
 	struct knod *knod = g->knod;
 
-	if (!knod_gda_cu_fits(knod, 1, waves, KNOD_PERSIST_GDA_IPSEC_LDS_BYTES))
+	if (!knod_gde_cu_fits(knod, 1, waves, KNOD_PERSIST_GDE_IPSEC_LDS_BYTES))
 		return 0;
-	if (knod_gda_cu_fits(knod, 1, 2 * waves,
-			     queue_lds + KNOD_PERSIST_GDA_IPSEC_LDS_BYTES))
-		return min_t(u32, knod->cu_count, KNOD_PERSIST_GDA_POOL_MAX);
+	if (knod_gde_cu_fits(knod, 1, 2 * waves,
+			     queue_lds + KNOD_PERSIST_GDE_IPSEC_LDS_BYTES))
+		return min_t(u32, knod->cu_count, KNOD_PERSIST_GDE_POOL_MAX);
 	if (knod->cu_count <= g->nr_queues)
 		return 0;
 	return min_t(u32, knod->cu_count - g->nr_queues,
-		     KNOD_PERSIST_GDA_POOL_MAX);
+		     KNOD_PERSIST_GDE_POOL_MAX);
 }
 
 /*
@@ -1829,29 +1829,29 @@ static u32 knod_gda_pool_size(struct knod_gda *g,
  * round a stopped shader left would hand out its jobs.  Any pool running
  * has nothing to take then: the last shader's rounds all ended done.
  */
-static void knod_gda_pool_control(struct knod_gda *g,
+static void knod_gde_pool_control(struct knod_gde *g,
 				  struct knod_persistent_mem *mem)
 {
 	int i;
 
 	for (i = 0; i < g->nr_queues; i++) {
 		memset_io((void __iomem *)g->jobs[i]->kaddr, 0,
-			  offsetof(struct knod_persistent_gda_jobs, job));
+			  offsetof(struct knod_persistent_gde_jobs, job));
 		writeq(g->claim ? g->jobs[i]->gaddr : 0,
-		       (void __iomem *)&mem->control.gda[i].jobs);
+		       (void __iomem *)&mem->control.gde[i].jobs);
 	}
-	writel(g->nr_queues, (void __iomem *)&mem->control.gda_queues);
-	writel(g->pool, (void __iomem *)&mem->control.gda_pool);
+	writel(g->nr_queues, (void __iomem *)&mem->control.gde_queues);
+	writel(g->pool, (void __iomem *)&mem->control.gde_pool);
 }
 
 /*
  * The crypto pool's dispatch, on AQL queue 1: its kernel object, its
  * entries - none started yet - and its own stop and pause words, which the
- * GDA dispatch's restarts leave alone.
+ * GDE dispatch's restarts leave alone.
  */
-static int knod_gda_pool_start(struct knod_gda *g)
+static int knod_gde_pool_start(struct knod_gde *g)
 {
-	struct knod_persistent_mem *mem = knod_gda_mem(g);
+	struct knod_persistent_mem *mem = knod_gde_mem(g);
 	struct knod *knod = g->knod;
 	struct knod_dispatch_params p = {};
 	struct amd_signal terminal;
@@ -1862,7 +1862,7 @@ static int knod_gda_pool_start(struct knod_gda *g)
 		return 0;
 	if (!g->pool_code || knod->queue_cnt < 2)
 		return -EOPNOTSUPP;
-	size = roundup_pow_of_two(KNOD_GDA_ENTRY_OFFSET + g->pool_code_size);
+	size = roundup_pow_of_two(KNOD_GDE_ENTRY_OFFSET + g->pool_code_size);
 	if (g->pool_kernel && g->pool_kernel->size < size) {
 		knod_free_mem(knod, g->pool_kernel);
 		g->pool_kernel = NULL;
@@ -1877,37 +1877,37 @@ static int knod_gda_pool_start(struct knod_gda *g)
 			return -ENOMEM;
 		}
 	}
-	knod_gda_write_kd(g->pool_kernel->kaddr, g->knod->isa_version);
-	memcpy_toio((u8 __iomem *)g->pool_kernel->kaddr + KNOD_GDA_ENTRY_OFFSET,
+	knod_gde_write_kd(g->pool_kernel->kaddr, g->knod->isa_version);
+	memcpy_toio((u8 __iomem *)g->pool_kernel->kaddr + KNOD_GDE_ENTRY_OFFSET,
 		    g->pool_code, g->pool_code_size);
 
 	/* What a pool workgroup reads once as it starts, written here: the
-	 * GDA dispatch's start writes it too, but after this one - an engine
+	 * GDE dispatch's start writes it too, but after this one - an engine
 	 * that puts jobs out finds the pool running.
 	 */
 	writeq(g->ipsec_sa, (void __iomem *)&mem->control.ipsec_sa);
 	writeq(g->ipsec_ttab, (void __iomem *)&mem->control.ipsec_ttab);
 	writel(g->ipsec_sa_mask, (void __iomem *)&mem->control.ipsec_sa_mask);
-	writel(g->waves, (void __iomem *)&mem->control.gda_waves);
-	writel(g->nr_queues, (void __iomem *)&mem->control.gda_queues);
-	/* Every caller has the GDA dispatch stopped: no round in the tables
+	writel(g->waves, (void __iomem *)&mem->control.gde_waves);
+	writel(g->nr_queues, (void __iomem *)&mem->control.gde_queues);
+	/* Every caller has the GDE dispatch stopped: no round in the tables
 	 * for the pool to find.
 	 */
 	for (i = 0; i < g->nr_queues; i++) {
 		memset_io((void __iomem *)g->jobs[i]->kaddr, 0,
-			  offsetof(struct knod_persistent_gda_jobs, job));
+			  offsetof(struct knod_persistent_gde_jobs, job));
 		writeq(g->jobs[i]->gaddr,
-		       (void __iomem *)&mem->control.gda[i].jobs);
+		       (void __iomem *)&mem->control.gde[i].jobs);
 	}
-	for (i = 0; i < KNOD_PERSIST_GDA_POOL_MAX; i++) {
-		struct knod_persistent_gda __iomem *e = (void __iomem *)
-			&mem->control.gda[KNOD_PERSIST_MAX_QUEUES + i];
+	for (i = 0; i < KNOD_PERSIST_GDE_POOL_MAX; i++) {
+		struct knod_persistent_gde __iomem *e = (void __iomem *)
+			&mem->control.gde[KNOD_PERSIST_MAX_QUEUES + i];
 
 		writel(i < g->pool, &e->live);
 		writel(0, &e->pause_ack);
 		writel(0, &e->started);
 	}
-	writel(g->pool, (void __iomem *)&mem->control.gda_pool);
+	writel(g->pool, (void __iomem *)&mem->control.gde_pool);
 	writel(0, (void __iomem *)&mem->control.pool_stop);
 	writel(0, (void __iomem *)&mem->control.pool_pause);
 	terminal = *(struct amd_signal *)knod->kaql[1].queue_signal->kaddr;
@@ -1922,7 +1922,7 @@ static int knod_gda_pool_start(struct knod_gda *g)
 	p.workgroup_size_x = g->wg_size;
 	p.grid_size_x = g->wg_size;
 	p.grid_size_y = g->pool;
-	p.group_segment_size = KNOD_PERSIST_GDA_IPSEC_LDS_BYTES;
+	p.group_segment_size = KNOD_PERSIST_GDE_IPSEC_LDS_BYTES;
 	p.private_segment_size = KNOD_SCRATCH_BYTES_PER_LANE;
 	p.kernel_object = g->pool_kernel->gaddr;
 	p.kernarg_address = g->control->gaddr;
@@ -1935,9 +1935,9 @@ static int knod_gda_pool_start(struct knod_gda *g)
 }
 
 /* The pool's dispatch told to end, and waited for. */
-static void knod_gda_pool_stop(struct knod_gda *g)
+static void knod_gde_pool_stop(struct knod_gde *g)
 {
-	struct knod_persistent_mem *mem = knod_gda_mem(g);
+	struct knod_persistent_mem *mem = knod_gde_mem(g);
 	unsigned long deadline;
 	bool warned = false;
 
@@ -1958,9 +1958,9 @@ static void knod_gda_pool_stop(struct knod_gda *g)
 	g->pool = 0;
 }
 
-static void knod_gda_control_init(struct knod_gda *g)
+static void knod_gde_control_init(struct knod_gde *g)
 {
-	struct knod_persistent_mem *mem = knod_gda_mem(g);
+	struct knod_persistent_mem *mem = knod_gde_mem(g);
 	struct amd_signal terminal;
 	int i;
 
@@ -1969,35 +1969,35 @@ static void knod_gda_control_init(struct knod_gda *g)
 	 * shader ran, and the next one picks up where the last left them.
 	 */
 	memset_io((void __iomem *)mem, 0,
-		  offsetof(struct knod_persistent_mem, control.gda));
+		  offsetof(struct knod_persistent_mem, control.gde));
 	memset_io((void __iomem *)mem +
-		  offsetofend(struct knod_persistent_mem, control.gda),
+		  offsetofend(struct knod_persistent_mem, control.gde),
 	       0, sizeof(*mem) -
-	       offsetofend(struct knod_persistent_mem, control.gda));
+	       offsetofend(struct knod_persistent_mem, control.gde));
 	for (i = 0; i < g->nr_queues; i++)
 		writeq(g->db_gaddr[i], (void __iomem *)&mem->control.tx_db[i]);
-	knod_gda_rings_control(g, mem);
+	knod_gde_rings_control(g, mem);
 	/* A pool running on read its stop and pause words just now: zero, as
-	 * they were, since no park holds while the GDA dispatch starts.
+	 * they were, since no park holds while the GDE dispatch starts.
 	 */
-	knod_gda_pool_control(g, mem);
+	knod_gde_pool_control(g, mem);
 	writel(KNOD_PERSIST_VERSION, (void __iomem *)&mem->control.version);
 	terminal = *(struct amd_signal *)g->knod->kaql[0].queue_signal->kaddr;
 	terminal.value = 1;
 	memcpy_toio((void __iomem *)&mem->terminal, &terminal, sizeof(terminal));
 	/* Publish CPU BAR writes before the shader consumes them. */
 	wmb();
-	amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
+	amdgpu_device_flush_hdp(knod_gde_adev(g), NULL);
 }
 
 /* Code into the slot, where the stopped shader's next launch finds it: the
  * engine at the entry, and the program right after it, which the engine's
  * call is pointed at.
  */
-static void knod_gda_copy_code(struct knod_gda *g)
+static void knod_gde_copy_code(struct knod_gde *g)
 {
 	struct knod_mem *slot = g->knod->kernel;
-	u8 *entry = slot->kaddr + KNOD_GDA_ENTRY_OFFSET;
+	u8 *entry = slot->kaddr + KNOD_GDE_ENTRY_OFFSET;
 	u32 end = g->engine.size + g->code_size;
 	u32 call;
 
@@ -2015,7 +2015,7 @@ static void knod_gda_copy_code(struct knod_gda *g)
 		memcpy(entry + g->claim_off, g->claim, g->claim_size);
 		end = g->claim_off + g->claim_size;
 	}
-	memset(entry + end, 0, slot->size - KNOD_GDA_ENTRY_OFFSET - end);
+	memset(entry + end, 0, slot->size - KNOD_GDE_ENTRY_OFFSET - end);
 	/*
 	 * The slot is write-combining VRAM: drain the WC buffers before the
 	 * shader is launched on it, or it may fetch half-written code.
@@ -2027,10 +2027,10 @@ static void knod_gda_copy_code(struct knod_gda *g)
  * Entries @from up to @to parked for @value through @word, or a second gone
  * by: those live - and for the pool's, started, the only ones resident.
  */
-static int knod_gda_park_wait(struct knod_gda *g, u32 __iomem *word,
+static int knod_gde_park_wait(struct knod_gde *g, u32 __iomem *word,
 			      u32 from, u32 to, bool started, u32 value)
 {
-	struct knod_persistent_mem *mem = knod_gda_mem(g);
+	struct knod_persistent_mem *mem = knod_gde_mem(g);
 	unsigned long deadline;
 	bool parked;
 	u32 i;
@@ -2038,13 +2038,13 @@ static int knod_gda_park_wait(struct knod_gda *g, u32 __iomem *word,
 	writel(value, word);
 	/* Publish CPU BAR writes before the shader consumes them. */
 	wmb();
-	amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
+	amdgpu_device_flush_hdp(knod_gde_adev(g), NULL);
 	deadline = jiffies + msecs_to_jiffies(1000);
 	do {
 		parked = true;
 		for (i = from; i < to; i++) {
-			struct knod_persistent_gda __iomem *e =
-				(void __iomem *)&mem->control.gda[i];
+			struct knod_persistent_gde __iomem *e =
+				(void __iomem *)&mem->control.gde[i];
 
 			if (readl(&e->live) &&
 			    (!started || readl(&e->started)) &&
@@ -2067,23 +2067,23 @@ static int knod_gda_park_wait(struct knod_gda *g, u32 __iomem *word,
  * queues first, whose rounds wait on the pool's jobs.  Only a program
  * touches what the host changes: the receive kernel is left to run.
  */
-int knod_gda_park(struct knod *knod)
+int knod_gde_park(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 	struct knod_persistent_mem *mem;
 	u32 value;
 
 	if ((g->code_is_default && !g->claim) || !g->running)
 		return 0;
 
-	mem = knod_gda_mem(g);
+	mem = knod_gde_mem(g);
 	/* Never one a queue has acked before, so an old ack is no answer. */
 	value = ++g->park_seq ?: ++g->park_seq;
 	g->park_value = value;
-	if (!knod_gda_park_wait(g, (u32 __iomem *)&mem->control.pause, 0,
+	if (!knod_gde_park_wait(g, (u32 __iomem *)&mem->control.pause, 0,
 				g->nr_queues, false, value) &&
 	    (!g->pool_running ||
-	     !knod_gda_park_wait(g, (u32 __iomem *)&mem->control.pool_pause,
+	     !knod_gde_park_wait(g, (u32 __iomem *)&mem->control.pool_pause,
 				 KNOD_PERSIST_MAX_QUEUES,
 				 KNOD_PERSIST_MAX_QUEUES + g->pool, true,
 				 value)))
@@ -2094,15 +2094,15 @@ int knod_gda_park(struct knod *knod)
 	writel(0, (void __iomem *)&mem->control.pause);
 	/* Publish CPU BAR writes before the shader consumes them. */
 	wmb();
-	amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
+	amdgpu_device_flush_hdp(knod_gde_adev(g), NULL);
 	g->park_value = 0;
 	return -ETIMEDOUT;
 }
-EXPORT_SYMBOL(knod_gda_park);
+EXPORT_SYMBOL(knod_gde_park);
 
-void knod_gda_unpark(struct knod *knod)
+void knod_gde_unpark(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
 	if (!g->park_value)
 		return;
@@ -2112,36 +2112,36 @@ void knod_gda_unpark(struct knod *knod)
 	/* Publish CPU BAR writes before the shader consumes them. */
 	wmb();
 	amdgpu_device_flush_hdp(knod->process->pdds[0]->dev->adev, NULL);
-	writel(0, (void __iomem *)&knod_gda_mem(g)->control.pool_pause);
-	writel(0, (void __iomem *)&knod_gda_mem(g)->control.pause);
+	writel(0, (void __iomem *)&knod_gde_mem(g)->control.pool_pause);
+	writel(0, (void __iomem *)&knod_gde_mem(g)->control.pause);
 	/* Publish CPU BAR writes before the shader consumes them. */
 	wmb();
-	amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
+	amdgpu_device_flush_hdp(knod_gde_adev(g), NULL);
 	g->park_value = 0;
 }
-EXPORT_SYMBOL(knod_gda_unpark);
+EXPORT_SYMBOL(knod_gde_unpark);
 
-bool knod_gda_op_trylock(struct knod *knod)
+bool knod_gde_op_trylock(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
 	return !READ_ONCE(g->pause_requested) && mutex_trylock(&g->op_lock);
 }
-EXPORT_SYMBOL(knod_gda_op_trylock);
+EXPORT_SYMBOL(knod_gde_op_trylock);
 
-void knod_gda_op_unlock(struct knod *knod)
+void knod_gde_op_unlock(struct knod *knod)
 {
-	mutex_unlock(&knod->gda->op_lock);
+	mutex_unlock(&knod->gde->op_lock);
 }
-EXPORT_SYMBOL(knod_gda_op_unlock);
+EXPORT_SYMBOL(knod_gde_op_unlock);
 
 /*
  * Stop the worker restarting the shader, and for anything but a program
  * change park the queues, with op_lock held on success until resume.
  */
-int knod_gda_pause(struct knod *knod, enum knod_gda_pause_reason reason)
+int knod_gde_pause(struct knod *knod, enum knod_gde_pause_reason reason)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 	u64 request;
 
 	mutex_lock(&g->op_lock);
@@ -2158,7 +2158,7 @@ int knod_gda_pause(struct knod *knod, enum knod_gda_pause_reason reason)
 	WRITE_ONCE(g->pause_requested, true);
 	/* The request after the flag; pairs with the worker's acquire. */
 	smp_store_release(&g->pause_request, request);
-	knod_gda_wake_worker(g);
+	knod_gde_wake_worker(g);
 	if (!READ_ONCE(g->worker)) {
 		/* No worker to restart the shader: ack for it. */
 		smp_store_release(&g->pause_ack, request);
@@ -2174,40 +2174,40 @@ int knod_gda_pause(struct knod *knod, enum knod_gda_pause_reason reason)
 		mutex_unlock(&g->op_lock);
 		return -ESHUTDOWN;
 	}
-	if (reason != KNOD_GDA_PAUSE_PROGRAM && knod_gda_park(knod)) {
+	if (reason != KNOD_GDE_PAUSE_PROGRAM && knod_gde_park(knod)) {
 		/* Not paused: nothing held, and nothing for the next caller
 		 * to take as a pause still in force.
 		 */
 		/* Pairs with the worker's acquire of the flag. */
 		smp_store_release(&g->pause_requested, false);
-		knod_gda_wake_worker(g);
+		knod_gde_wake_worker(g);
 		wake_up(&g->op_wq);
 		mutex_unlock(&g->op_lock);
 		return -ETIMEDOUT;
 	}
 	return 0;
 }
-EXPORT_SYMBOL(knod_gda_pause);
+EXPORT_SYMBOL(knod_gde_pause);
 
-void knod_gda_resume(struct knod *knod)
+void knod_gde_resume(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
-	knod_gda_unpark(knod);
+	knod_gde_unpark(knod);
 	/* The host's writes before the worker may restart the shader. */
 	smp_store_release(&g->pause_requested, false);
-	knod_gda_wake_worker(g);
+	knod_gde_wake_worker(g);
 	wake_up(&g->op_wq);
 	mutex_unlock(&g->op_lock);
 }
-EXPORT_SYMBOL(knod_gda_resume);
+EXPORT_SYMBOL(knod_gde_resume);
 
 /* A pause the caller could not finish: it stays in force. */
-void knod_gda_leave_paused(struct knod *knod)
+void knod_gde_leave_paused(struct knod *knod)
 {
-	mutex_unlock(&knod->gda->op_lock);
+	mutex_unlock(&knod->gde->op_lock);
 }
-EXPORT_SYMBOL(knod_gda_leave_paused);
+EXPORT_SYMBOL(knod_gde_leave_paused);
 
 /*
  * Put @code, @size bytes wanting @lds_bytes of LDS for its stack, in the
@@ -2217,43 +2217,43 @@ EXPORT_SYMBOL(knod_gda_leave_paused);
  * again, the pool first for a claim's jobs to find it running.  The engine
  * keeps pointers to the code, which have to stay until the next swap.
  */
-static int knod_gda_swap(struct knod *knod, const void *code, u32 size,
+static int knod_gde_swap(struct knod *knod, const void *code, u32 size,
 			 u32 lds_bytes, bool needs_clock,
-			 const struct knod_gda_engine *engine,
+			 const struct knod_gde_engine *engine,
 			 const void *claim, u32 claim_size, bool is_default)
 {
 	u32 claim_off = ALIGN(engine->size + size, 256), pool = 0;
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 	int err;
 
 	if (!code || !size ||
 	    (claim ? claim_off + claim_size : engine->size + size) >
-	    knod->kernel->size - KNOD_GDA_ENTRY_OFFSET ||
+	    knod->kernel->size - KNOD_GDE_ENTRY_OFFSET ||
 	    lds_bytes + engine->lds_bytes > knod->lds_size)
 		return -E2BIG;
 	/* A claim puts jobs out, which want a pool to take them. */
 	if (claim) {
-		pool = knod_gda_pool_size(g, engine, lds_bytes);
+		pool = knod_gde_pool_size(g, engine, lds_bytes);
 		if (!pool)
 			return -ENOSPC;
 	}
 
-	err = knod_gda_pause(knod, KNOD_GDA_PAUSE_PROGRAM);
+	err = knod_gde_pause(knod, KNOD_GDE_PAUSE_PROGRAM);
 	if (err)
 		return err;
-	knod_gda_shader_stop(g, KNOD_GDA_STOP_PROGRAM);
+	knod_gde_shader_stop(g, KNOD_GDE_STOP_PROGRAM);
 	/* The queues stopped, none of their jobs left. */
 	if (!claim || g->pool != pool)
-		knod_gda_pool_stop(g);
+		knod_gde_pool_stop(g);
 	if (claim && !g->pool_running && READ_ONCE(g->want)) {
 		g->pool = pool;
-		err = knod_gda_pool_start(g);
+		err = knod_gde_pool_start(g);
 		if (err) {
 			/* No jobs out with nothing to take them. */
 			g->pool = 0;
 			g->claim = NULL;
-			knod_gda_copy_code(g);
-			knod_gda_resume(knod);
+			knod_gde_copy_code(g);
+			knod_gde_resume(knod);
 			return err;
 		}
 	}
@@ -2266,57 +2266,57 @@ static int knod_gda_swap(struct knod *knod, const void *code, u32 size,
 	g->claim_off = claim_off;
 	WRITE_ONCE(g->needs_clock, needs_clock);
 	g->code_is_default = is_default;
-	knod_gda_copy_code(g);
+	knod_gde_copy_code(g);
 	WRITE_ONCE(g->kernel_fault, false);
 	pr_debug("knod: install %u bytes, claim %u\n", size, claim_size);
-	knod_gda_resume(knod);
+	knod_gde_resume(knod);
 	return 0;
 }
 
 /* @code behind @engine or, NULL, the core's, the claim staying as it is. */
-int knod_gda_install(struct knod *knod, const void *code, u32 size,
+int knod_gde_install(struct knod *knod, const void *code, u32 size,
 		     u32 lds_bytes, bool needs_clock,
-		     const struct knod_gda_engine *engine)
+		     const struct knod_gde_engine *engine)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
-	return knod_gda_swap(knod, code, size, lds_bytes, needs_clock,
+	return knod_gde_swap(knod, code, size, lds_bytes, needs_clock,
 			     engine ?: &g->core_engine, g->claim,
 			     g->claim_size, false);
 }
-EXPORT_SYMBOL(knod_gda_install);
+EXPORT_SYMBOL(knod_gde_install);
 
-static const void *knod_gda_default_code(struct knod *knod, u32 *size)
+static const void *knod_gde_default_code(struct knod *knod, u32 *size)
 {
-	return knod_blob_find(&knod->core_blob, KNOD_BLOB_GDA_RX_KERNEL, 0,
+	return knod_blob_find(&knod->core_blob, KNOD_BLOB_GDE_RX_KERNEL, 0,
 			      size);
 }
 
 /* Back to the receive kernel, which passes everything. */
-int knod_gda_install_default(struct knod *knod)
+int knod_gde_install_default(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 	const void *code;
 	u32 size;
 
-	code = knod_gda_default_code(knod, &size);
+	code = knod_gde_default_code(knod, &size);
 	if (!code)
 		return -ENOENT;
-	return knod_gda_swap(knod, code, size, 0, false, &g->core_engine,
+	return knod_gde_swap(knod, code, size, 0, false, &g->core_engine,
 			     g->claim, g->claim_size, true);
 }
-EXPORT_SYMBOL(knod_gda_install_default);
+EXPORT_SYMBOL(knod_gde_install_default);
 
 /*
- * A feature's claim, KNOD_BLOB_GDA_CLAIM_*, behind whatever program is in:
+ * A feature's claim, KNOD_BLOB_GDE_CLAIM_*, behind whatever program is in:
  * the crypto pool started for its jobs.  NULL takes it out, and the pool
  * with it.
  */
-int knod_gda_set_claim(struct knod *knod, const void *claim, u32 size)
+int knod_gde_set_claim(struct knod *knod, const void *claim, u32 size)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
-	return knod_gda_swap(knod, g->code, g->code_size, g->lds_bytes,
+	return knod_gde_swap(knod, g->code, g->code_size, g->lds_bytes,
 			     g->needs_clock, &g->engine, claim, size,
 			     g->code_is_default);
 }
@@ -2324,34 +2324,34 @@ int knod_gda_set_claim(struct knod *knod, const void *claim, u32 size)
 /* What is in the slot may be a program already let go of: run nothing until
  * an install goes in whole.
  */
-void knod_gda_mark_fault(struct knod *knod)
+void knod_gde_mark_fault(struct knod *knod)
 {
-	WRITE_ONCE(knod->gda->kernel_fault, true);
-	knod_gda_wake_worker(knod->gda);
+	WRITE_ONCE(knod->gde->kernel_fault, true);
+	knod_gde_wake_worker(knod->gde);
 }
-EXPORT_SYMBOL(knod_gda_mark_fault);
+EXPORT_SYMBOL(knod_gde_mark_fault);
 
-void knod_gda_set_client(struct knod *knod,
-			 const struct knod_gda_client *client, void *ctx)
+void knod_gde_set_client(struct knod *knod,
+			 const struct knod_gde_client *client, void *ctx)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
 	/* No tick of the last client is running once this returns. */
 	mutex_lock(&g->client_lock);
 	g->client = client;
 	g->client_ctx = ctx;
 	mutex_unlock(&g->client_lock);
-	knod_gda_wake_worker(g);
+	knod_gde_wake_worker(g);
 }
-EXPORT_SYMBOL(knod_gda_set_client);
+EXPORT_SYMBOL(knod_gde_set_client);
 
 /* PASS entries appended since the last kick. */
-static bool knod_gda_pass_pending(struct knod_gda *g)
+static bool knod_gde_pass_pending(struct knod_gde *g)
 {
 	int i;
 
 	for (i = 0; i < g->nr_queues; i++)
-		if (knod_gda_pass_pc(g, i) != g->pass_seen[i])
+		if (knod_gde_pass_pc(g, i) != g->pass_seen[i])
 			return true;
 	return false;
 }
@@ -2361,9 +2361,9 @@ static bool knod_gda_pass_pending(struct knod_gda *g)
  * entries, look once more for any it appended before it saw the ask, and
  * sleep until the interrupt or until the rest of the loop is due.
  */
-static void knod_gda_pass_wait(struct knod_gda *g, unsigned int events)
+static void knod_gde_pass_wait(struct knod_gde *g, unsigned int events)
 {
-	struct knod_persistent_mem *mem = knod_gda_mem(g);
+	struct knod_persistent_mem *mem = knod_gde_mem(g);
 	s64 timeout = READ_ONCE(g->needs_clock) ?
 		150 * NSEC_PER_USEC : 100 * NSEC_PER_MSEC;
 
@@ -2372,11 +2372,11 @@ static void knod_gda_pass_wait(struct knod_gda *g, unsigned int events)
 		writel(1, (void __iomem *)&mem->control.pass_wake);
 		/* Publish the interrupt request before checking for pending PASS. */
 		wmb();
-		amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
+		amdgpu_device_flush_hdp(knod_gde_adev(g), NULL);
 		g->pass_wait_armed = true;
 		/* The shader appends before reading the interrupt request. */
 		mb();
-		if (knod_gda_pass_pending(g)) {
+		if (knod_gde_pass_pending(g)) {
 			g->pass_wait_armed = false;
 			return;
 		}
@@ -2389,14 +2389,14 @@ static void knod_gda_pass_wait(struct knod_gda *g, unsigned int events)
 }
 
 /* A shader appended PASS entries while the worker slept (KFD interrupt). */
-bool knod_gda_irq(struct kfd_process *p, u32 partial_id)
+bool knod_gde_irq(struct kfd_process *p, u32 partial_id)
 {
-	struct knod_gda *g;
+	struct knod_gde *g;
 
 	if (partial_id != KNOD_PERSIST_PASS_IRQ)
 		return false;
 	rcu_read_lock();
-	g = rcu_dereference(p->knod_gda);
+	g = rcu_dereference(p->knod_gde);
 	if (g) {
 		WRITE_ONCE(g->pass_irq, true);
 		wake_up(&g->pass_wq);
@@ -2405,9 +2405,9 @@ bool knod_gda_irq(struct kfd_process *p, u32 partial_id)
 	return g;
 }
 
-static int knod_gda_worker(void *arg)
+static int knod_gde_worker(void *arg)
 {
-	struct knod_gda *g = arg;
+	struct knod_gde *g = arg;
 	unsigned int events;
 	u64 request;
 	bool pause;
@@ -2434,7 +2434,7 @@ static int knod_gda_worker(void *arg)
 			       offsetof(struct knod_bpf_param, ktime_ns));
 			/* Publish the clock update before the shader reads it. */
 			wmb();
-			amdgpu_device_flush_hdp(knod_gda_adev(g), NULL);
+			amdgpu_device_flush_hdp(knod_gde_adev(g), NULL);
 		}
 
 		/* Acquire a pause request and its generation. */
@@ -2442,15 +2442,15 @@ static int knod_gda_worker(void *arg)
 		/* Pairs with the pauser's release of the request. */
 		request = pause ? smp_load_acquire(&g->pause_request) : 0;
 		if (READ_ONCE(g->kernel_fault)) {
-			knod_gda_shader_stop(g, KNOD_GDA_STOP_PROGRAM);
+			knod_gde_shader_stop(g, KNOD_GDE_STOP_PROGRAM);
 		} else if (!pause && !g->running) {
-			knod_gda_map_doorbells(g);
-			knod_gda_control_init(g);
-			knod_gda_shader_start(g);
+			knod_gde_map_doorbells(g);
+			knod_gde_control_init(g);
+			knod_gde_shader_start(g);
 		}
 
 		/* Nothing the host could wait on is in flight here: the queues
-		 * park themselves (knod_gda_park()), so a pause is
+		 * park themselves (knod_gde_park()), so a pause is
 		 * acknowledged as soon as it is seen.
 		 */
 		if (pause &&
@@ -2465,29 +2465,29 @@ static int knod_gda_worker(void *arg)
 		/* The shader put PASS packets in staging: SDMA copies them
 		 * to the stack's pages, and their queues' NAPIs deliver them.
 		 */
-		if (knod_gda_pass_sdma(g)) {
+		if (knod_gde_pass_sdma(g)) {
 			cond_resched();
-		} else if (knod_gda_pass_pending(g)) {
+		} else if (knod_gde_pass_pending(g)) {
 			/* Entries no page or job could be had for yet: the
 			 * drain, or a job still out, frees some soon.
 			 */
 			usleep_range(10, 20);
 		} else {
 wait:
-			knod_gda_pass_wait(g, events);
+			knod_gde_pass_wait(g, events);
 		}
 	}
 	return 0;
 }
 
-static void knod_gda_stop_worker(struct knod_gda *g)
+static void knod_gde_stop_worker(struct knod_gde *g)
 {
 	struct task_struct *task;
 
 	task = xchg(&g->worker, NULL);
 	if (task) {
 		wake_up_all(&g->op_wq);
-		knod_gda_wake_worker(g);
+		knod_gde_wake_worker(g);
 		kthread_stop(task);
 		put_task_struct(task);
 	}
@@ -2497,46 +2497,46 @@ static void knod_gda_stop_worker(struct knod_gda *g)
 /* Interface up: the code into the slot, the shader on the rings the NIC just
  * built, and the worker that keeps it there.
  */
-void knod_gda_start(struct knod *knod)
+void knod_gde_start(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 	struct task_struct *p;
 
 	/* Not while code or maps are being changed: the control block this
 	 * clears is what holds the queues parked for that.
 	 */
 	mutex_lock(&g->op_lock);
-	knod_gda_stop_worker(g);
-	knod_gda_shader_stop(g, KNOD_GDA_STOP_SHUTDOWN);
+	knod_gde_stop_worker(g);
+	knod_gde_shader_stop(g, KNOD_GDE_STOP_SHUTDOWN);
 	pr_info("knod: %d queues, %u waves each\n", g->nr_queues, g->waves);
 
-	if (knod_gda_hdp_cache_disable(g)) {
+	if (knod_gde_hdp_cache_disable(g)) {
 		pr_err("knod: cannot disable HDP read cache for VRAM TX SQ\n");
 		mutex_unlock(&g->op_lock);
 		return;
 	}
-	knod_gda_copy_code(g);
-	knod_gda_map_doorbells(g);
+	knod_gde_copy_code(g);
+	knod_gde_map_doorbells(g);
 	/* The pool before the queues that put jobs out for it. */
 	if (g->claim && !g->pool_running) {
-		g->pool = knod_gda_pool_size(g, &g->engine, g->lds_bytes);
-		if (knod_gda_pool_start(g)) {
+		g->pool = knod_gde_pool_size(g, &g->engine, g->lds_bytes);
+		if (knod_gde_pool_start(g)) {
 			pr_err("knod: no crypto pool: the engine stays off\n");
 			g->pool = 0;
-			knod_gda_hdp_cache_restore(g);
+			knod_gde_hdp_cache_restore(g);
 			mutex_unlock(&g->op_lock);
 			return;
 		}
 	}
-	knod_gda_control_init(g);
-	knod_gda_shader_start(g);
+	knod_gde_control_init(g);
+	knod_gde_shader_start(g);
 
-	p = kthread_run(knod_gda_worker, g, "knod_%d_0", knod->accel->id);
+	p = kthread_run(knod_gde_worker, g, "knod_%d_0", knod->accel->id);
 	if (IS_ERR(p)) {
 		pr_err("knod: no worker: %ld\n", PTR_ERR(p));
-		knod_gda_shader_stop(g, KNOD_GDA_STOP_SHUTDOWN);
-		knod_gda_pool_stop(g);
-		knod_gda_hdp_cache_restore(g);
+		knod_gde_shader_stop(g, KNOD_GDE_STOP_SHUTDOWN);
+		knod_gde_pool_stop(g);
+		knod_gde_hdp_cache_restore(g);
 	} else {
 		get_task_struct(p);
 		WRITE_ONCE(g->worker, p);
@@ -2547,38 +2547,38 @@ void knod_gda_start(struct knod *knod)
 /* Interface down: the shader leaves the rings where they stand, for the
  * next one to pick up.
  */
-void knod_gda_stop(struct knod *knod)
+void knod_gde_stop(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
 	mutex_lock(&g->op_lock);
-	knod_gda_stop_worker(g);
-	knod_gda_shader_stop(g, KNOD_GDA_STOP_SHUTDOWN);
+	knod_gde_stop_worker(g);
+	knod_gde_shader_stop(g, KNOD_GDE_STOP_SHUTDOWN);
 	/* The queues off first: none waits on a job then. */
-	knod_gda_pool_stop(g);
-	knod_gda_hdp_cache_restore(g);
+	knod_gde_pool_stop(g);
+	knod_gde_hdp_cache_restore(g);
 	mutex_unlock(&g->op_lock);
 }
 
 /*
  * The interface up or down: the engine on the NIC's rings once they are all
- * there - now, or when the NIC has built them (knod_gda_queue_up()) - or off
+ * there - now, or when the NIC has built them (knod_gde_queue_up()) - or off
  * them until it is up again.
  */
-void knod_gda_run(struct knod *knod, bool on)
+void knod_gde_run(struct knod *knod, bool on)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
 	WRITE_ONCE(g->want, on);
 	if (!on) {
 		cancel_work_sync(&g->restart);
-		knod_gda_stop(knod);
-	} else if (READ_ONCE(g->ready) && knod_gda_all_up(g)) {
-		knod_gda_start(knod);
+		knod_gde_stop(knod);
+	} else if (READ_ONCE(g->ready) && knod_gde_all_up(g)) {
+		knod_gde_start(knod);
 	}
 }
 
-const char *knod_gda_fmt_name(u32 fmt)
+const char *knod_gde_fmt_name(u32 fmt)
 {
 	switch (fmt) {
 	case NET_DMQ_FMT_MLX5_CX5:
@@ -2598,14 +2598,14 @@ const char *knod_gda_fmt_name(u32 fmt)
  * Attach: the engine's accel memory, and the rings offered to the NIC.
  * The receive kernel is what runs until something installs other code.
  */
-int knod_gda_activate(struct knod *knod)
+int knod_gde_activate(struct knod *knod)
 {
 	struct knod_dev *knodev = knod->knodev;
 	struct knod_blob_callee engine;
 	struct netlink_ext_ack extack = {};
 	struct net_dmq_layout layout;
-	struct knod_gda *g;
-	u32 wg_size = knod_gda_workgroups, nr_regions;
+	struct knod_gde *g;
+	u32 wg_size = knod_gde_workgroups, nr_regions;
 	int err, i;
 
 	if (knod->isa_version < 10 || knod->isa_version > 12) {
@@ -2613,13 +2613,13 @@ int knod_gda_activate(struct knod *knod)
 			knod->isa_version);
 		return -EOPNOTSUPP;
 	}
-	if (wg_size < 64 || wg_size > 64 * KNOD_PERSIST_GDA_WAVES_MAX ||
+	if (wg_size < 64 || wg_size > 64 * KNOD_PERSIST_GDE_WAVES_MAX ||
 	    wg_size % 64) {
 		pr_warn("knod: knod_workgroups=%u is not 64 to %u in 64s, using 256\n",
-			wg_size, 64 * KNOD_PERSIST_GDA_WAVES_MAX);
+			wg_size, 64 * KNOD_PERSIST_GDE_WAVES_MAX);
 		wg_size = 256;
 	}
-	err = knod_gda_geometry_check(knod, wg_size);
+	err = knod_gde_geometry_check(knod, wg_size);
 	if (err)
 		return err;
 
@@ -2629,10 +2629,10 @@ int knod_gda_activate(struct knod *knod)
 	g->knod = knod;
 	g->knodev = knodev;
 	INIT_LIST_HEAD(&g->hdp_link);
-	INIT_WORK(&g->restart, knod_gda_restart);
+	INIT_WORK(&g->restart, knod_gde_restart);
 	g->wg_size = wg_size;
 	g->waves = wg_size / 64;
-	g->nr_queues = knod_gda_active_rxq_count(knodev->netdev);
+	g->nr_queues = knod_gde_active_rxq_count(knodev->netdev);
 	mutex_init(&g->op_lock);
 	mutex_init(&g->client_lock);
 	init_waitqueue_head(&g->op_wq);
@@ -2660,7 +2660,7 @@ int knod_gda_activate(struct knod *knod)
 	 * an engine for it in the blob.
 	 */
 	err = net_devmem_queue_query(knodev->netdev, 0, &layout, &extack);
-	if (err || !knod_gda_regions(layout.fmt, &nr_regions)) {
+	if (err || !knod_gde_regions(layout.fmt, &nr_regions)) {
 		pr_warn("knod: %s has no rings the engine runs: %d (%s)\n",
 			netdev_name(knodev->netdev), err,
 			extack._msg ?: "format unknown");
@@ -2669,17 +2669,17 @@ int knod_gda_activate(struct knod *knod)
 	}
 	g->fmt = layout.fmt;
 	g->core_engine.code = knod_blob_find_call(&knod->core_blob,
-						  KNOD_BLOB_GDA_ENGINE,
+						  KNOD_BLOB_GDE_ENGINE,
 						  g->fmt,
 						  &g->core_engine.size,
 						  &engine);
 	g->core_engine.call = engine.patch;
-	g->core_engine.lds_bytes = KNOD_PERSIST_GDA_LDS_BYTES;
+	g->core_engine.lds_bytes = KNOD_PERSIST_GDE_LDS_BYTES;
 	g->engine = g->core_engine;
-	g->code = knod_gda_default_code(knod, &g->code_size);
+	g->code = knod_gde_default_code(knod, &g->code_size);
 	if (!g->engine.code || !g->engine.call || !g->code ||
 	    g->engine.size + g->code_size >
-	    knod->kernel->size - KNOD_GDA_ENTRY_OFFSET) {
+	    knod->kernel->size - KNOD_GDE_ENTRY_OFFSET) {
 		pr_warn("knod: core blob has no engine for NIC format %u, or no receive program\n",
 			g->fmt);
 		goto err_free;
@@ -2699,36 +2699,36 @@ int knod_gda_activate(struct knod *knod)
 	memset_io((void __iomem *)g->control->kaddr, 0,
 		  sizeof(struct knod_persistent_mem));
 
-	knod->gda = g;
-	err = knod_gda_rings_init(g);
+	knod->gde = g;
+	err = knod_gde_rings_init(g);
 	if (err) {
 		pr_warn("knod: no accel memory for the NIC's rings: %d\n", err);
-		knod_gda_deactivate(knod);
+		knod_gde_deactivate(knod);
 		return err;
 	}
-	err = knod_gda_htx_entities(g);
+	err = knod_gde_htx_entities(g);
 	if (err) {
-		knod_gda_deactivate(knod);
+		knod_gde_deactivate(knod);
 		return err;
 	}
-	g->htx_task = kthread_run(knod_gda_htx_thread, g, "knod_htx/%d",
+	g->htx_task = kthread_run(knod_gde_htx_thread, g, "knod_htx/%d",
 				  g->knodev->netdev->ifindex);
 	if (IS_ERR(g->htx_task)) {
 		err = PTR_ERR(g->htx_task);
 		g->htx_task = NULL;
-		knod_gda_deactivate(knod);
+		knod_gde_deactivate(knod);
 		return err;
 	}
 	sched_set_fifo_low(g->htx_task);
-	knod_gda_write_descriptor(knod);
-	knod_gda_debugfs_init(knod, g);
-	rcu_assign_pointer(knod->process->knod_gda, g);
+	knod_gde_write_descriptor(knod);
+	knod_gde_debugfs_init(knod, g);
+	rcu_assign_pointer(knod->process->knod_gde, g);
 	WRITE_ONCE(g->ready, true);
 	/* Up already: the queues were rebuilt as they were bound, with no
 	 * engine to start on them then.
 	 */
 	if (netif_running(knodev->netdev))
-		knod_gda_start(knod);
+		knod_gde_start(knod);
 	return 0;
 
 err_free:
@@ -2736,24 +2736,24 @@ err_free:
 	return err;
 }
 
-void knod_gda_deactivate(struct knod *knod)
+void knod_gde_deactivate(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
 	if (!g)
 		return;
-	RCU_INIT_POINTER(knod->process->knod_gda, NULL);
+	RCU_INIT_POINTER(knod->process->knod_gde, NULL);
 	synchronize_rcu();
-	knod_gda_debugfs_exit(knod, g);
+	knod_gde_debugfs_exit(knod, g);
 	WRITE_ONCE(g->want, false);
 	cancel_work_sync(&g->restart);
-	knod_gda_stop(knod);
-	knod_gda_unmap_doorbells(g);
-	knod_gda_rings_exit(g);
+	knod_gde_stop(knod);
+	knod_gde_unmap_doorbells(g);
+	knod_gde_rings_exit(g);
 	if (g->pool_kernel)
 		knod_free_mem(knod, g->pool_kernel);
 	if (g->control)
 		knod_free_mem(knod, g->control);
-	knod->gda = NULL;
+	knod->gde = NULL;
 	kfree(g);
 }

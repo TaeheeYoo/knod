@@ -403,7 +403,7 @@ static int knod_stats_show(struct seq_file *s, void *unused)
 	seq_printf(s, "mcpu:                gfx%u%u%u\n",
 		   gfx / 10000, (gfx / 100) % 100, gfx % 100);
 
-	/* The shader and the rings: the engine's own file, knod/gda. */
+	/* The shader and the rings: the engine's own file, knod/gde. */
 	seq_puts(s, "\n--- maps ---\n");
 	seq_printf(s, "map_gc_checks:       %llu\n", priv->map_gc_checks);
 	seq_printf(s, "map_gc_elements:     %llu\n", priv->map_gc_elements);

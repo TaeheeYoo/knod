@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 OR MIT
 /*
  * knod's debugfs, under dri/<N>/knod/: what the device's knod contexts hold,
- * the GDA engine's statistics, and the benches and probes that measure the
+ * the GDE engine's statistics, and the benches and probes that measure the
  * dispatch, the persistent shader's placement, host TX and SDMA.
  */
 #include <linux/module.h>
@@ -25,7 +25,7 @@
 #include "kfd_knod.h"
 #include "knod_param.h"
 #include "knod_persistent.h"
-#include "kfd_knod_gda.h"
+#include "kfd_knod_gde.h"
 
 static int knod_mem_show(struct seq_file *s, void *unused)
 {
@@ -590,25 +590,25 @@ out_code:
 }
 EXPORT_SYMBOL_GPL(knod_persist_probe);
 
-#define KNOD_GDA_RD32(e, f)	readl((void __iomem *)&(e)->f)
-#define KNOD_GDA_RD64(e, f)	readq((void __iomem *)&(e)->f)
+#define KNOD_GDE_RD32(e, f)	readl((void __iomem *)&(e)->f)
+#define KNOD_GDE_RD64(e, f)	readq((void __iomem *)&(e)->f)
 
 /* The completion the shader waits on next, as the NIC left it in accel
  * memory, and the owner or valid bit that would make it the shader's: one
  * the NIC never wrote, or wrote on a pass the shader is not on, is where a
  * queue that takes nothing stands.
  */
-static void knod_gda_stats_next(struct seq_file *s, struct knod_gda *g,
-				struct knod_persistent_gda *e, int q)
+static void knod_gde_stats_next(struct seq_file *s, struct knod_gde *g,
+				struct knod_persistent_gde *e, int q)
 {
-	const u8 *ring = g->knod->gda_rx[q]->kaddr;
-	u32 ci = KNOD_GDA_RD32(e, ci), log = KNOD_GDA_RD32(e, cq_log);
+	const u8 *ring = g->knod->gde_rx[q]->kaddr;
+	u32 ci = KNOD_GDE_RD32(e, ci), log = KNOD_GDE_RD32(e, cq_log);
 	u32 mask = (1U << log) - 1, w0, w1, v0, v1, at;
 	const u8 *c;
 
 	if (!ring || log > 16)
 		return;
-	ring += KNOD_GDA_CQ_OFF;
+	ring += KNOD_GDE_CQ_OFF;
 	switch (g->fmt) {
 	case NET_DMQ_FMT_MLX5_CX5:
 	case NET_DMQ_FMT_MLX5_CQE_COMP:
@@ -648,30 +648,30 @@ static void knod_gda_stats_next(struct seq_file *s, struct knod_gda *g,
 /* An entry's regress_dbg: a queue's RQ bound gone back, or a pool
  * workgroup's KNOD_IPSEC_PROF timings.
  */
-static void knod_gda_stats_dbg(struct seq_file *s,
-			       struct knod_persistent_gda *e, int q)
+static void knod_gde_stats_dbg(struct seq_file *s,
+			       struct knod_persistent_gde *e, int q)
 {
-	if (!KNOD_GDA_RD32(e, regress_dbg[0]))
+	if (!KNOD_GDE_RD32(e, regress_dbg[0]))
 		return;
 	seq_printf(s, "q%-2d bound back: hits %u s2 %u by %d to %u sq %u/%u pass_cc %u cand %u\n",
-		   q, KNOD_GDA_RD32(e, regress_dbg[0]),
-		   KNOD_GDA_RD32(e, regress_dbg[1]),
-		   (s32)KNOD_GDA_RD32(e, regress_dbg[2]),
-		   KNOD_GDA_RD32(e, regress_dbg[3]),
-		   KNOD_GDA_RD32(e, regress_dbg[4]),
-		   KNOD_GDA_RD32(e, regress_dbg[5]),
-		   KNOD_GDA_RD32(e, regress_dbg[6]),
-		   KNOD_GDA_RD32(e, regress_dbg[7]));
+		   q, KNOD_GDE_RD32(e, regress_dbg[0]),
+		   KNOD_GDE_RD32(e, regress_dbg[1]),
+		   (s32)KNOD_GDE_RD32(e, regress_dbg[2]),
+		   KNOD_GDE_RD32(e, regress_dbg[3]),
+		   KNOD_GDE_RD32(e, regress_dbg[4]),
+		   KNOD_GDE_RD32(e, regress_dbg[5]),
+		   KNOD_GDE_RD32(e, regress_dbg[6]),
+		   KNOD_GDE_RD32(e, regress_dbg[7]));
 }
 
 /* Where a queue's rings are and how big, and where they stand. */
-static void knod_gda_stats_queue(struct seq_file *s, struct knod_gda *g,
-				 struct knod_persistent_gda *e, int q)
+static void knod_gde_stats_queue(struct seq_file *s, struct knod_gde *g,
+				 struct knod_persistent_gde *e, int q)
 {
-	const u8 *ring = g->knod->gda_rx[q]->kaddr;
-	u32 fmt = g->fmt, ci = KNOD_GDA_RD32(e, ci);
-	u32 rq_log = KNOD_GDA_RD32(e, rq_log), bounds, k;
-	bool bnxt = knod_gda_fmt_bnxt(fmt);
+	const u8 *ring = g->knod->gde_rx[q]->kaddr;
+	u32 fmt = g->fmt, ci = KNOD_GDE_RD32(e, ci);
+	u32 rq_log = KNOD_GDE_RD32(e, rq_log), bounds, k;
+	bool bnxt = knod_gde_fmt_bnxt(fmt);
 	u64 key[KNOD_PERSIST_DB_KEYS];
 
 	/* What the shader last gave back: the RQ producer is the oldest entry
@@ -679,19 +679,19 @@ static void knod_gda_stats_queue(struct seq_file *s, struct knod_gda *g,
 	 * entries, two a completion on bnxt.
 	 */
 	seq_printf(s, "q%-2d live %u rounds %llu packets %llu ci %u gen %u/%u rq_prod %u cq_cons %u pass %u/%u\n",
-		   q, KNOD_GDA_RD32(e, live), KNOD_GDA_RD64(e, rounds),
-		   KNOD_GDA_RD64(e, packets), ci, KNOD_GDA_RD32(e, posted_gen),
-		   KNOD_GDA_RD32(e, gen),
-		   KNOD_GDA_RD32(e, rq_bound) + (1U << rq_log),
+		   q, KNOD_GDE_RD32(e, live), KNOD_GDE_RD64(e, rounds),
+		   KNOD_GDE_RD64(e, packets), ci, KNOD_GDE_RD32(e, posted_gen),
+		   KNOD_GDE_RD32(e, gen),
+		   KNOD_GDE_RD32(e, rq_bound) + (1U << rq_log),
 		   bnxt ? 2 * ci : ci,
-		   KNOD_GDA_RD32(e, pass_pc), knod_gda_pass_cc(g, q));
+		   KNOD_GDE_RD32(e, pass_pc), knod_gde_pass_cc(g, q));
 	/* Where each PASS packet waits: in staging for the worker, in an
 	 * SDMA job, for the NIC's drain.
 	 */
 	if (g->pass_buf[q])
 		seq_printf(s, "    pass staged %u copying %u to drain %u\n",
-			   KNOD_GDA_RD32(e, pass_pc) - g->pass_seen[q],
-			   g->pass_seen[q] - knod_gda_pass_cc(g, q),
+			   KNOD_GDE_RD32(e, pass_pc) - g->pass_seen[q],
+			   g->pass_seen[q] - knod_gde_pass_cc(g, q),
 			   READ_ONCE(g->knodev->wpriv[q].pass_pc) -
 			   READ_ONCE(g->knodev->wpriv[q].pass_cc));
 	/* mlx5 keeps the doorbell records in the ring buffer, as the NIC
@@ -701,26 +701,26 @@ static void knod_gda_stats_queue(struct seq_file *s, struct knod_gda *g,
 	if (ring && !bnxt)
 		seq_printf(s, "q%-2d records rq %u cq %u sq %u tx_cq %u\n", q,
 			   be32_to_cpu(READ_ONCE(*(const __be32 *)
-				(ring + KNOD_GDA_DB_OFF + KNOD_GDA_RQ_DB))),
+				(ring + KNOD_GDE_DB_OFF + KNOD_GDE_RQ_DB))),
 			   be32_to_cpu(READ_ONCE(*(const __be32 *)
-				(ring + KNOD_GDA_DB_OFF + KNOD_GDA_CQ_DB))),
+				(ring + KNOD_GDE_DB_OFF + KNOD_GDE_CQ_DB))),
 			   be32_to_cpu(READ_ONCE(*(const __be32 *)
-				(ring + KNOD_GDA_DB_OFF + KNOD_GDA_SQ_DB + 4))),
+				(ring + KNOD_GDE_DB_OFF + KNOD_GDE_SQ_DB + 4))),
 			   be32_to_cpu(READ_ONCE(*(const __be32 *)
-				(ring + KNOD_GDA_DB_OFF + KNOD_GDA_TX_CQ_DB))));
+				(ring + KNOD_GDE_DB_OFF + KNOD_GDE_TX_CQ_DB))));
 	seq_printf(s, "q%-2d rings rq %u of %u, cq %u, sq %u, tx cq %u, doorbell %pa at 0x%llx\n",
 		   q, 1U << rq_log,
-		   bnxt ? 1U << KNOD_GDA_RD32(e, rq_ring_log) : 1U << rq_log,
-		   1U << KNOD_GDA_RD32(e, cq_log),
-		   KNOD_GDA_RD32(e, sq_mask) + 1,
-		   1U << KNOD_GDA_RD32(e, tx_cq_log), &g->db_phys[q],
+		   bnxt ? 1U << KNOD_GDE_RD32(e, rq_ring_log) : 1U << rq_log,
+		   1U << KNOD_GDE_RD32(e, cq_log),
+		   KNOD_GDE_RD32(e, sq_mask) + 1,
+		   1U << KNOD_GDE_RD32(e, tx_cq_log), &g->db_phys[q],
 		   g->db_gaddr[q]);
 	/* bnxt: the rings' firmware ids, out of their doorbell keys - what
 	 * the driver logged when it built them.
 	 */
 	if (bnxt) {
 		for (k = 0; k < KNOD_PERSIST_DB_KEYS; k++)
-			key[k] = KNOD_GDA_RD64(e, db_key[k]);
+			key[k] = KNOD_GDE_RD64(e, db_key[k]);
 		seq_printf(s, "q%-2d ids rq %llu rx cq %llu sq %llu tx cq %llu\n",
 			   q, key[KNOD_PERSIST_DB_RQ] >> 32 & 0xfffff,
 			   key[KNOD_PERSIST_DB_RX_CQ] >> 32 & 0xfffff,
@@ -728,11 +728,11 @@ static void knod_gda_stats_queue(struct seq_file *s, struct knod_gda *g,
 			   key[KNOD_PERSIST_DB_TX_CQ] >> 32 & 0xfffff);
 	}
 	seq_printf(s, "q%-2d tx sq %llx pc %u cc %u ci %u dead %u gen %u/%u%s\n",
-		   q, KNOD_GDA_RD64(e, sq), KNOD_GDA_RD32(e, sq_pc),
-		   KNOD_GDA_RD32(e, sq_cc), KNOD_GDA_RD32(e, tx_ci),
-		   KNOD_GDA_RD32(e, tx_dead), KNOD_GDA_RD32(e, tx_posted_gen),
-		   KNOD_GDA_RD32(e, tx_gen),
-		   KNOD_GDA_RD32(e, tx_mpw) ? ", multi-packet WQEs" : "");
+		   q, KNOD_GDE_RD64(e, sq), KNOD_GDE_RD32(e, sq_pc),
+		   KNOD_GDE_RD32(e, sq_cc), KNOD_GDE_RD32(e, tx_ci),
+		   KNOD_GDE_RD32(e, tx_dead), KNOD_GDE_RD32(e, tx_posted_gen),
+		   KNOD_GDE_RD32(e, tx_gen),
+		   KNOD_GDE_RD32(e, tx_mpw) ? ", multi-packet WQEs" : "");
 	/* What the shader spreads packets with, not the parameter: a frame
 	 * that leaves less than one stride of the page spare gets one offset,
 	 * which is no spreading at all.
@@ -740,55 +740,55 @@ static void knod_gda_stats_queue(struct seq_file *s, struct knod_gda *g,
 	bounds = g->param ? readl((void __iomem *)
 				  &((struct knod_bpf_param *)g->param->kaddr)->queues[q].rx_bounds) : 0;
 	seq_printf(s, "q%-2d stagger %u x %u offsets, %u packets an RQ entry, frame %u headroom %u\n",
-		   q, KNOD_GDA_RD32(e, stagger), KNOD_GDA_RD32(e, stagger_mask) + 1,
-		   1U << KNOD_GDA_RD32(e, rq_bufs_log),
+		   q, KNOD_GDE_RD32(e, stagger), KNOD_GDE_RD32(e, stagger_mask) + 1,
+		   1U << KNOD_GDE_RD32(e, rq_bufs_log),
 		   bounds >> 16, bounds & 0xffff);
-	knod_gda_stats_next(s, g, e, q);
-	knod_gda_stats_dbg(s, e, q);
+	knod_gde_stats_next(s, g, e, q);
+	knod_gde_stats_dbg(s, e, q);
 	/* A completion for another RQ entry than its place says; on bnxt,
 	 * or not a plain RX completion (type 17).  The kind is mlx5's op_own,
 	 * bnxt's type.
 	 */
-	if (KNOD_GDA_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_HITS]))
+	if (KNOD_GDE_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_HITS]))
 		seq_printf(s, "q%-2d cqe off entry: hits %u s2 says %u cqe says %u kind 0x%x\n",
-			   q, KNOD_GDA_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_HITS]),
-			   KNOD_GDA_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_ENTRIES]) & 0xffff,
-			   KNOD_GDA_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_ENTRIES]) >> 16,
-			   KNOD_GDA_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_KIND]));
+			   q, KNOD_GDE_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_HITS]),
+			   KNOD_GDE_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_ENTRIES]) & 0xffff,
+			   KNOD_GDE_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_ENTRIES]) >> 16,
+			   KNOD_GDE_RD32(e, sync_dbg[KNOD_PERSIST_SYNC_KIND]));
 }
 
 /* stats: what every feature runs on, the engine, its totals and a line a
  * queue.
  */
-static int knod_gda_stats_show(struct seq_file *s, void *unused)
+static int knod_gde_stats_show(struct seq_file *s, void *unused)
 {
-	struct knod_gda *g = s->private;
-	struct knod_persistent_mem *pm = knod_gda_mem(g);
+	struct knod_gde *g = s->private;
+	struct knod_persistent_mem *pm = knod_gde_mem(g);
 	u64 pkts = 0, tx = 0, full = 0, rounds = 0, pass = 0, passed = 0;
 	u64 pass_full = 0;
 	int q;
 
 	for (q = 0; q < g->nr_queues; q++) {
-		pkts += readq((void __iomem *)&pm->control.gda[q].packets);
-		rounds += readq((void __iomem *)&pm->control.gda[q].rounds);
-		pass += readl((void __iomem *)&pm->control.gda[q].pass_pc);
-		passed += knod_gda_pass_cc(g, q);
-		pass_full += readq((void __iomem *)&pm->control.gda[q].pass_full);
-		tx += readq((void __iomem *)&pm->control.gda[q].tx_packets);
-		full += readq((void __iomem *)&pm->control.gda[q].tx_full);
+		pkts += readq((void __iomem *)&pm->control.gde[q].packets);
+		rounds += readq((void __iomem *)&pm->control.gde[q].rounds);
+		pass += readl((void __iomem *)&pm->control.gde[q].pass_pc);
+		passed += knod_gde_pass_cc(g, q);
+		pass_full += readq((void __iomem *)&pm->control.gde[q].pass_full);
+		tx += readq((void __iomem *)&pm->control.gde[q].tx_packets);
+		full += readq((void __iomem *)&pm->control.gde[q].tx_full);
 	}
 	seq_printf(s, "queues:              %d\n", g->nr_queues);
 	seq_printf(s, "cus:                 %u of %u\n", g->knod->cus,
 		   g->knod->cu_total);
 	seq_printf(s, "nic format:          %s\n",
-		   knod_gda_fmt_name(g->fmt));
+		   knod_gde_fmt_name(g->fmt));
 	seq_printf(s, "workgroup_size:      %u\n", g->wg_size);
 	seq_printf(s, "waves:               %u per queue\n", g->waves);
 	seq_printf(s, "stagger:             %u (parameter; per queue below)\n",
-		   knod_gda_stagger);
+		   knod_gde_stagger);
 	seq_printf(s, "engine:              %s for %s, %u bytes, lds %u\n",
 		   g->engine.code == g->core_engine.code ? "core" : "ordered",
-		   knod_gda_fmt_name(g->fmt),
+		   knod_gde_fmt_name(g->fmt),
 		   g->engine.size, g->engine.lds_bytes);
 	seq_printf(s, "code:                %s, %u bytes, lds %u\n",
 		   g->code_is_default ? "receive kernel" : "program",
@@ -800,9 +800,9 @@ static int knod_gda_stats_show(struct seq_file *s, void *unused)
 	seq_printf(s, "shader_launches:     %llu\n", g->launches);
 	seq_printf(s, "shader_stops:        %llu\n", g->stops);
 	seq_printf(s, "stop_shutdown:       %llu\n",
-		   g->stop_reasons[KNOD_GDA_STOP_SHUTDOWN]);
+		   g->stop_reasons[KNOD_GDE_STOP_SHUTDOWN]);
 	seq_printf(s, "stop_program:        %llu\n",
-		   g->stop_reasons[KNOD_GDA_STOP_PROGRAM]);
+		   g->stop_reasons[KNOD_GDE_STOP_PROGRAM]);
 	seq_printf(s, "rx_packets:          %llu\n", pkts);
 	seq_printf(s, "tx_packets:          %llu\n", tx);
 	seq_printf(s, "tx_full:             %llu\n", full);
@@ -813,45 +813,45 @@ static int knod_gda_stats_show(struct seq_file *s, void *unused)
 	seq_printf(s, "pause_requests:      %llu\n", g->pause_requests);
 	seq_printf(s, "pause_acks:          %llu\n", g->pause_acks);
 	seq_printf(s, "pause_program:       %llu\n",
-		   g->pause_reasons[KNOD_GDA_PAUSE_PROGRAM]);
+		   g->pause_reasons[KNOD_GDE_PAUSE_PROGRAM]);
 	seq_printf(s, "pause_host_map:      %llu\n",
-		   g->pause_reasons[KNOD_GDA_PAUSE_HOST_MAP]);
+		   g->pause_reasons[KNOD_GDE_PAUSE_HOST_MAP]);
 	seq_printf(s, "pause_map_gc:        %llu\n",
-		   g->pause_reasons[KNOD_GDA_PAUSE_MAP_GC]);
+		   g->pause_reasons[KNOD_GDE_PAUSE_MAP_GC]);
 	seq_printf(s, "pause_ipsec_sa:      %llu\n",
-		   g->pause_reasons[KNOD_GDA_PAUSE_IPSEC_SA]);
+		   g->pause_reasons[KNOD_GDE_PAUSE_IPSEC_SA]);
 	for (q = 0; q < g->nr_queues; q++) {
-		struct knod_persistent_gda __iomem *e = &pm->control.gda[q];
+		struct knod_persistent_gde __iomem *e = &pm->control.gde[q];
 
 		seq_printf(s, "q%-2d rounds %llu packets %llu tx %llu tx_full %llu pass %u pass_full %llu stagger %u x %u\n",
-			   q, KNOD_GDA_RD64(e, rounds), KNOD_GDA_RD64(e, packets),
-			   KNOD_GDA_RD64(e, tx_packets), KNOD_GDA_RD64(e, tx_full),
-			   KNOD_GDA_RD32(e, pass_pc), KNOD_GDA_RD64(e, pass_full),
-			   KNOD_GDA_RD32(e, stagger),
-			   KNOD_GDA_RD32(e, stagger_mask) + 1);
+			   q, KNOD_GDE_RD64(e, rounds), KNOD_GDE_RD64(e, packets),
+			   KNOD_GDE_RD64(e, tx_packets), KNOD_GDE_RD64(e, tx_full),
+			   KNOD_GDE_RD32(e, pass_pc), KNOD_GDE_RD64(e, pass_full),
+			   KNOD_GDE_RD32(e, stagger),
+			   KNOD_GDE_RD32(e, stagger_mask) + 1);
 	}
 	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(knod_gda_stats);
+DEFINE_SHOW_ATTRIBUTE(knod_gde_stats);
 
-/* gda: each queue's rings as they stand, for when one stops taking. */
-static int knod_gda_dump_show(struct seq_file *s, void *unused)
+/* gde: each queue's rings as they stand, for when one stops taking. */
+static int knod_gde_dump_show(struct seq_file *s, void *unused)
 {
-	struct knod_gda *g = s->private;
-	struct knod_persistent_mem *pm = knod_gda_mem(g);
+	struct knod_gde *g = s->private;
+	struct knod_persistent_mem *pm = knod_gde_mem(g);
 	int q;
 
 	for (q = 0; q < g->nr_queues; q++)
-		knod_gda_stats_queue(s, g, &pm->control.gda[q], q);
+		knod_gde_stats_queue(s, g, &pm->control.gde[q], q);
 	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(knod_gda_dump);
+DEFINE_SHOW_ATTRIBUTE(knod_gde_dump);
 
 /* crypto/stats: the crypto pool, the queues' jobs for it, and host TX. */
-static int knod_gda_crypto_show(struct seq_file *s, void *unused)
+static int knod_gde_crypto_show(struct seq_file *s, void *unused)
 {
-	struct knod_gda *g = s->private;
-	struct knod_persistent_mem *pm = knod_gda_mem(g);
+	struct knod_gde *g = s->private;
+	struct knod_persistent_mem *pm = knod_gde_mem(g);
 	u64 n;
 	int q;
 
@@ -870,7 +870,7 @@ static int knod_gda_crypto_show(struct seq_file *s, void *unused)
 	 * done.  A round stuck short of done is a queue waiting on the pool.
 	 */
 	for (q = 0; q < g->nr_queues && g->claim; q++) {
-		struct knod_persistent_gda_jobs __iomem *jt =
+		struct knod_persistent_gde_jobs __iomem *jt =
 			(void __iomem *)g->jobs[q]->kaddr;
 		u64 st = readq((void __iomem *)&jt->state);
 
@@ -886,31 +886,31 @@ static int knod_gda_crypto_show(struct seq_file *s, void *unused)
 	 * and as the engine reads them in the entry, and frames waiting.
 	 */
 	for (q = 0; q < g->nr_queues; q++) {
-		struct knod_persistent_gda __iomem *e = &pm->control.gda[q];
+		struct knod_persistent_gde __iomem *e = &pm->control.gde[q];
 		void *htx;
 
 		if (!g->htx[q])
 			continue;
-		htx = g->htx[q]->kaddr + knod_gda_htx_ctl_off(g);
+		htx = g->htx[q]->kaddr + knod_gde_htx_ctl_off(g);
 		seq_printf(s, "q%-2d htx gtt pc %u cc %u, entry pc %u cc %u, backlog %u\n",
 			   q, READ_ONCE(*(u32 *)(htx + KNOD_PERSIST_HTX_PC)),
 			   READ_ONCE(*(u32 *)(htx + KNOD_PERSIST_HTX_CC)),
-			   KNOD_GDA_RD32(e, htx_pc), KNOD_GDA_RD32(e, htx_cc),
+			   KNOD_GDE_RD32(e, htx_pc), KNOD_GDE_RD32(e, htx_cc),
 			   skb_queue_len(&g->htx_backlog[q]));
 	}
 	/* The pool's workgroups, numbered past the queues' entries. */
 	for (q = KNOD_PERSIST_MAX_QUEUES;
 	     q < KNOD_PERSIST_MAX_QUEUES + g->pool; q++)
-		knod_gda_stats_dbg(s, &pm->control.gda[q], q);
+		knod_gde_stats_dbg(s, &pm->control.gde[q], q);
 	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(knod_gda_crypto);
+DEFINE_SHOW_ATTRIBUTE(knod_gde_crypto);
 
 /* Debug: a frame written here, whole, goes out on queue 0, as an skb would. */
-static ssize_t knod_gda_tx_write(struct file *file, const char __user *buf,
+static ssize_t knod_gde_tx_write(struct file *file, const char __user *buf,
 				 size_t len, loff_t *ppos)
 {
-	struct knod_gda *g = file->private_data;
+	struct knod_gde *g = file->private_data;
 	struct sk_buff *skb;
 
 	if (!len || len > PAGE_SIZE)
@@ -922,7 +922,7 @@ static ssize_t knod_gda_tx_write(struct file *file, const char __user *buf,
 		kfree_skb(skb);
 		return -EFAULT;
 	}
-	knod_gda_xmit_skb(g, 0, skb, NULL);
+	knod_gde_xmit_skb(g, 0, skb, NULL);
 	return len;
 }
 
@@ -930,22 +930,22 @@ static ssize_t knod_gda_tx_write(struct file *file, const char __user *buf,
  * Debug: memcpy into queue 0's host TX slots against into plain kernel
  * memory, from a source warm in the cache and from one that is not.
  */
-static u64 knod_gda_copy_ns(void *dst, size_t stride, const void *src,
+static u64 knod_gde_copy_ns(void *dst, size_t stride, const void *src,
 			    size_t src_bytes, u32 n)
 {
 	u64 t = ktime_get_ns();
 	u32 i;
 
 	for (i = 0; i < n; i++)
-		memcpy(dst + (size_t)(i % KNOD_GDA_HTX_SLOTS) * stride +
+		memcpy(dst + (size_t)(i % KNOD_GDE_HTX_SLOTS) * stride +
 		       KNOD_PERSIST_HTX_HEAD,
 		       src + ((size_t)i * PAGE_SIZE) % src_bytes, 3712);
 	return ktime_get_ns() - t;
 }
 
-static int knod_gda_tx_bench_show(struct seq_file *s, void *unused)
+static int knod_gde_tx_bench_show(struct seq_file *s, void *unused)
 {
-	struct knod_gda *g = s->private;
+	struct knod_gde *g = s->private;
 	size_t cold = SZ_64M, warm = SZ_64K, bytes;
 	void *src, *plain;
 	u32 n = 16384, r;
@@ -953,21 +953,21 @@ static int knod_gda_tx_bench_show(struct seq_file *s, void *unused)
 	if (!g->htx[0])
 		return -ENODEV;
 	src = vmalloc(cold);
-	plain = vmalloc(KNOD_GDA_HTX_RING_OFF);
+	plain = vmalloc(KNOD_GDE_HTX_RING_OFF);
 	if (!src || !plain) {
 		vfree(src);
 		vfree(plain);
 		return -ENOMEM;
 	}
 	memset(src, 0x5a, cold);
-	memset(plain, 0, KNOD_GDA_HTX_RING_OFF);
+	memset(plain, 0, KNOD_GDE_HTX_RING_OFF);
 	bytes = (size_t)n * 3712;
 	for (r = 0; r < 2; r++) {
 		size_t sb = r ? cold : warm;
 		u64 a, b;
 
-		a = knod_gda_copy_ns(g->htx[0]->kaddr, PAGE_SIZE, src, sb, n);
-		b = knod_gda_copy_ns(plain, PAGE_SIZE, src, sb, n);
+		a = knod_gde_copy_ns(g->htx[0]->kaddr, PAGE_SIZE, src, sb, n);
+		b = knod_gde_copy_ns(plain, PAGE_SIZE, src, sb, n);
 		seq_printf(s, "%s source: htx slots %llu MB/s, plain %llu MB/s\n",
 			   r ? "cold" : "warm", bytes * 1000 / max(a, 1ULL),
 			   bytes * 1000 / max(b, 1ULL));
@@ -976,20 +976,20 @@ static int knod_gda_tx_bench_show(struct seq_file *s, void *unused)
 	vfree(src);
 	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(knod_gda_tx_bench);
+DEFINE_SHOW_ATTRIBUTE(knod_gde_tx_bench);
 
 /* Debug: the AGP aperture, and the kernel's SDMA through it. */
-static int knod_gda_aperture_show(struct seq_file *s, void *unused)
+static int knod_gde_aperture_show(struct seq_file *s, void *unused)
 {
-	return knod_agp_show(s, knod_gda_adev(s->private));
+	return knod_agp_show(s, knod_gde_adev(s->private));
 }
-DEFINE_SHOW_ATTRIBUTE(knod_gda_aperture);
+DEFINE_SHOW_ATTRIBUTE(knod_gde_aperture);
 
-static int knod_gda_sdma_bench_show(struct seq_file *s, void *unused)
+static int knod_gde_sdma_bench_show(struct seq_file *s, void *unused)
 {
-	return knod_agp_sdma_bench(s, knod_gda_adev(s->private));
+	return knod_agp_sdma_bench(s, knod_gde_adev(s->private));
 }
-DEFINE_SHOW_ATTRIBUTE(knod_gda_sdma_bench);
+DEFINE_SHOW_ATTRIBUTE(knod_gde_sdma_bench);
 
 /*
  * Debug: one frame through host TX on queue 0, best on an idle queue, and
@@ -997,11 +997,11 @@ DEFINE_SHOW_ATTRIBUTE(knod_gda_sdma_bench);
  * engine taking it (its consumer passes it), and a NIC completion after it.
  * It goes to our own MAC with the local experimental EtherType.
  */
-static int knod_gda_tx_probe_show(struct seq_file *s, void *unused)
+static int knod_gde_tx_probe_show(struct seq_file *s, void *unused)
 {
-	struct knod_gda *g = s->private;
+	struct knod_gde *g = s->private;
 	struct net_device *dev = g->knodev->netdev;
-	struct knod_persistent_gda __iomem *e;
+	struct knod_persistent_gde __iomem *e;
 	u64 t0, now, end, submit, fence, took = 0, done = 0;
 	u32 k, sq0, *cc;
 	struct sk_buff *skb;
@@ -1018,21 +1018,21 @@ static int knod_gda_tx_probe_show(struct seq_file *s, void *unused)
 	eh->h_proto = htons(ETH_P_802_EX1);
 	skb->dev = dev;
 
-	e = &((struct knod_persistent_mem __iomem *)knod_gda_mem(g))->control.gda[0];
-	cc = g->htx[0]->kaddr + knod_gda_htx_ctl_off(g) + KNOD_PERSIST_HTX_CC;
-	k = READ_ONCE(*(u32 *)(g->htx[0]->kaddr + knod_gda_htx_ctl_off(g) +
+	e = &((struct knod_persistent_mem __iomem *)knod_gde_mem(g))->control.gde[0];
+	cc = g->htx[0]->kaddr + knod_gde_htx_ctl_off(g) + KNOD_PERSIST_HTX_CC;
+	k = READ_ONCE(*(u32 *)(g->htx[0]->kaddr + knod_gde_htx_ctl_off(g) +
 			       KNOD_PERSIST_HTX_PC));
-	sq0 = KNOD_GDA_RD32(e, sq_cc);
+	sq0 = KNOD_GDE_RD32(e, sq_cc);
 	WRITE_ONCE(g->htx_probe_submit, 0);
 	WRITE_ONCE(g->htx_probe_fence, 0);
 	WRITE_ONCE(g->htx_probe, skb);
 	t0 = ktime_get_ns();
-	knod_gda_xmit_skb(g, 0, skb, NULL);
+	knod_gde_xmit_skb(g, 0, skb, NULL);
 	end = t0 + 100 * NSEC_PER_MSEC;
 	while ((now = ktime_get_ns()) < end) {
 		if (!took && (s32)(READ_ONCE(*cc) - k) > 0)
 			took = now;
-		if (took && (s32)(KNOD_GDA_RD32(e, sq_cc) - sq0) > 0) {
+		if (took && (s32)(KNOD_GDE_RD32(e, sq_cc) - sq0) > 0) {
 			done = now;
 			break;
 		}
@@ -1048,12 +1048,12 @@ static int knod_gda_tx_probe_show(struct seq_file *s, void *unused)
 		   done ? (done - t0) / 1000 : 0);
 	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(knod_gda_tx_probe);
+DEFINE_SHOW_ATTRIBUTE(knod_gde_tx_probe);
 
-static const struct file_operations knod_gda_tx_fops = {
+static const struct file_operations knod_gde_tx_fops = {
 	.owner = THIS_MODULE,
 	.open = simple_open,
-	.write = knod_gda_tx_write,
+	.write = knod_gde_tx_write,
 };
 
 /* dri/<N>/knod.<link>/, a knod's own: the knod link of the NIC it runs, or
@@ -1082,39 +1082,39 @@ void knod_ctx_debugfs_exit(struct knod *knod)
 }
 
 /* The engine's files: its statistics and the benches and probes. */
-void knod_gda_debugfs_init(struct knod *knod, struct knod_gda *g)
+void knod_gde_debugfs_init(struct knod *knod, struct knod_gde *g)
 {
 	if (!knod->debug_dir)
 		return;
 	debugfs_create_file("stats", 0444, knod->debug_dir, g,
-			    &knod_gda_stats_fops);
-	debugfs_create_file("gda", 0444, knod->debug_dir, g,
-			    &knod_gda_dump_fops);
+			    &knod_gde_stats_fops);
+	debugfs_create_file("gde", 0444, knod->debug_dir, g,
+			    &knod_gde_dump_fops);
 	g->crypto_dir = debugfs_create_dir("crypto", knod->debug_dir);
 	debugfs_create_file("stats", 0444, g->crypto_dir, g,
-			    &knod_gda_crypto_fops);
-	debugfs_create_file("gda_tx", 0200, knod->debug_dir, g,
-			    &knod_gda_tx_fops);
-	debugfs_create_file("gda_tx_bench", 0400, knod->debug_dir, g,
-			    &knod_gda_tx_bench_fops);
-	debugfs_create_file("gda_aperture", 0400, knod->debug_dir, g,
-			    &knod_gda_aperture_fops);
-	debugfs_create_file("gda_sdma_bench", 0400, knod->debug_dir, g,
-			    &knod_gda_sdma_bench_fops);
-	debugfs_create_file("gda_tx_probe", 0400, knod->debug_dir, g,
-			    &knod_gda_tx_probe_fops);
+			    &knod_gde_crypto_fops);
+	debugfs_create_file("gde_tx", 0200, knod->debug_dir, g,
+			    &knod_gde_tx_fops);
+	debugfs_create_file("gde_tx_bench", 0400, knod->debug_dir, g,
+			    &knod_gde_tx_bench_fops);
+	debugfs_create_file("gde_aperture", 0400, knod->debug_dir, g,
+			    &knod_gde_aperture_fops);
+	debugfs_create_file("gde_sdma_bench", 0400, knod->debug_dir, g,
+			    &knod_gde_sdma_bench_fops);
+	debugfs_create_file("gde_tx_probe", 0400, knod->debug_dir, g,
+			    &knod_gde_tx_probe_fops);
 }
 
-void knod_gda_debugfs_exit(struct knod *knod, struct knod_gda *g)
+void knod_gde_debugfs_exit(struct knod *knod, struct knod_gde *g)
 {
 	if (!knod->debug_dir)
 		return;
 	debugfs_remove_recursive(g->crypto_dir);
 	debugfs_lookup_and_remove("stats", knod->debug_dir);
-	debugfs_lookup_and_remove("gda", knod->debug_dir);
-	debugfs_lookup_and_remove("gda_tx", knod->debug_dir);
-	debugfs_lookup_and_remove("gda_tx_bench", knod->debug_dir);
-	debugfs_lookup_and_remove("gda_aperture", knod->debug_dir);
-	debugfs_lookup_and_remove("gda_sdma_bench", knod->debug_dir);
-	debugfs_lookup_and_remove("gda_tx_probe", knod->debug_dir);
+	debugfs_lookup_and_remove("gde", knod->debug_dir);
+	debugfs_lookup_and_remove("gde_tx", knod->debug_dir);
+	debugfs_lookup_and_remove("gde_tx_bench", knod->debug_dir);
+	debugfs_lookup_and_remove("gde_aperture", knod->debug_dir);
+	debugfs_lookup_and_remove("gde_sdma_bench", knod->debug_dir);
+	debugfs_lookup_and_remove("gde_tx_probe", knod->debug_dir);
 }

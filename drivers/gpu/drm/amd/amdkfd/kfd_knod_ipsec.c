@@ -2,7 +2,7 @@
 /*
  * The IPsec feature: ESP crypto offload, rfc4106(gcm(aes)) and
  * rfc7539esp(chacha20,poly1305) over IPv4 without ESN.  The claim,
- * KNOD_BLOB_GDA_CLAIM_IPSEC, takes the ESP a program passes, and the crypto
+ * KNOD_BLOB_GDE_CLAIM_IPSEC, takes the ESP a program passes, and the crypto
  * pool decrypts it on its way to the host; the stack's esp_input() takes the
  * ESP header and trailer off and checks the replay window, as for any crypto
  * offload.
@@ -360,9 +360,9 @@ static void knod_ipsec_state_free(struct knod_dev *knodev,
 	knod = ip->knod;
 	sa = &ip->sa[slot];
 	if (sa->keys) {
-		if (!knod_gda_pause(knod, KNOD_GDA_PAUSE_IPSEC_SA)) {
+		if (!knod_gde_pause(knod, KNOD_GDE_PAUSE_IPSEC_SA)) {
 			knod_free_mem(knod, sa->keys);
-			knod_gda_resume(knod);
+			knod_gde_resume(knod);
 		} else {
 			pr_warn("knod: SA %u's keys kept, the queues did not park\n",
 				slot);
@@ -394,11 +394,11 @@ static bool knod_ipsec_xmit(struct knod_dev *knodev, struct sk_buff *skb,
 	int off = skb_transport_offset(skb), l4 = 0;
 	struct knod_htx_desc d = {};
 	struct ip_esp_hdr *esph;
-	struct knod_gda *g;
+	struct knod_gde *g;
 	struct tcphdr *th;
 	__be64 iv;
 
-	g = ip ? ip->knod->gda : NULL;
+	g = ip ? ip->knod->gde : NULL;
 	if (!g || !xo || slot > KNOD_IPSEC_SA_MASK || off < 0 ||
 	    off + sizeof(*esph) + 8 + icv > skb->len ||
 	    skb_ensure_writable(skb, off + sizeof(*esph) + 8))
@@ -438,7 +438,7 @@ static bool knod_ipsec_xmit(struct knod_dev *knodev, struct sk_buff *skb,
 	/* A flow keeps to one queue: the stack may move it between TX
 	 * queues, and frames split over two queues go out of order.
 	 */
-	knod_gda_xmit_skb(g, skb_get_hash(skb) % g->nr_queues, skb, &d);
+	knod_gde_xmit_skb(g, skb_get_hash(skb) % g->nr_queues, skb, &d);
 	return true;
 drop:
 	dev_core_stats_tx_dropped_inc(skb->dev);
@@ -481,7 +481,7 @@ static void knod_ipsec_free(struct knod_ipsec *ip)
  */
 int knod_ipsec_activate(struct knod *knod)
 {
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 	struct knod_ipsec *ip;
 	const void *claim;
 	u32 size;
@@ -495,9 +495,9 @@ int knod_ipsec_activate(struct knod *knod)
 	ip->knod = knod;
 	spin_lock_init(&ip->lock);
 
-	claim = knod_blob_find(&knod->core_blob, KNOD_BLOB_GDA_CLAIM_IPSEC, 0,
+	claim = knod_blob_find(&knod->core_blob, KNOD_BLOB_GDE_CLAIM_IPSEC, 0,
 			       &size);
-	g->pool_code = knod_blob_find(&knod->core_blob, KNOD_BLOB_GDA_POOL,
+	g->pool_code = knod_blob_find(&knod->core_blob, KNOD_BLOB_GDE_POOL,
 				      g->fmt, &g->pool_code_size);
 	if (!claim || !g->pool_code) {
 		pr_warn("knod: core blob has no IPsec for NIC format %u\n",
@@ -507,7 +507,7 @@ int knod_ipsec_activate(struct knod *knod)
 	}
 
 	err = -ENOMEM;
-	ip->ttab = knod_ipsec_alloc(knod, KNOD_PERSIST_GDA_IPSEC_TTAB_BYTES);
+	ip->ttab = knod_ipsec_alloc(knod, KNOD_PERSIST_GDE_IPSEC_TTAB_BYTES);
 	ip->table = knod_ipsec_alloc(knod, KNOD_PERSIST_IPSEC_SA_MAX *
 				     sizeof(struct knod_persistent_ipsec_sa));
 	if (!ip->ttab || !ip->table)
@@ -518,7 +518,7 @@ int knod_ipsec_activate(struct knod *knod)
 	g->ipsec_ttab = ip->ttab->gaddr;
 	g->ipsec_sa = ip->table->gaddr;
 	g->ipsec_sa_mask = KNOD_IPSEC_SA_MASK;
-	err = knod_gda_set_claim(knod, claim, size);
+	err = knod_gde_set_claim(knod, claim, size);
 	if (err)
 		goto err_tables;
 	knod->ipsec = ip;
@@ -557,7 +557,7 @@ void knod_ipsec_deactivate(struct knod *knod)
 {
 	struct knod_dev *knodev = knod->knodev;
 	struct knod_ipsec *ip = knod->ipsec;
-	struct knod_gda *g = knod->gda;
+	struct knod_gde *g = knod->gde;
 
 	if (!ip)
 		return;
@@ -572,10 +572,10 @@ void knod_ipsec_deactivate(struct knod *knod)
 	g->ipsec_ttab = 0;
 	g->ipsec_sa = 0;
 	g->ipsec_sa_mask = 0;
-	if (knod_gda_set_claim(knod, NULL, 0)) {
+	if (knod_gde_set_claim(knod, NULL, 0)) {
 		pr_warn("knod: IPsec claim left in place, its tables with it\n");
 	} else {
-		knod->gda->pool_code = NULL;
+		knod->gde->pool_code = NULL;
 		knod_ipsec_free(ip);
 	}
 }
