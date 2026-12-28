@@ -356,6 +356,10 @@ struct knod_gde {
 	u64 htx_pc_mc[KNOD_SPSC_MAX];
 	u32 htx_pool[KNOD_SPSC_MAX];		/* the entry's, as last written */
 	u32 htx_pool_mask[KNOD_SPSC_MAX];
+	/* KNOD_PERSIST_FMT_HOST: where in its page a frame goes, the offset the
+	 * engine works out for a slot, as the entries have it.
+	 */
+	u32 host_headroom, host_stagger, host_stagger_mask;
 	struct dentry *crypto_dir;	/* debugfs crypto/: IPsec's stats */
 	/* Debug: host TX latency, ns summed over frames: waiting for the
 	 * worker, and the SDMA job; and a probe frame's moments.
@@ -503,6 +507,7 @@ struct knod_htx_desc {
 };
 void knod_gde_xmit_skb(struct knod_gde *g, u32 q, struct sk_buff *skb,
 		       const struct knod_htx_desc *d);
+bool knod_gde_pair_xmit(struct knod *knod, struct sk_buff *skb);
 
 /* Host memory through the AGP aperture, by the kernel's SDMA (kfd_knod_agp.c). */
 #define KNOD_AGP_NONE	U64_MAX

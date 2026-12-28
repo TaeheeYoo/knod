@@ -2086,4 +2086,16 @@ enum {
 
 #define IFLA_KNOD_MAX	(__IFLA_KNOD_MAX - 1)
 
+/* VKNOD section: a pair of knod devices with no NIC */
+
+enum {
+	IFLA_VKNOD_UNSPEC,
+	IFLA_VKNOD_ID,		/* u32: the GPU's knod id */
+	IFLA_VKNOD_CUS,		/* u32: the GPU's CUs each end runs on */
+	IFLA_VKNOD_PEER,	/* the other end, an ifinfomsg */
+	__IFLA_VKNOD_MAX,
+};
+
+#define IFLA_VKNOD_MAX	(__IFLA_VKNOD_MAX - 1)
+
 #endif /* _UAPI_LINUX_IF_LINK_H */
