@@ -872,24 +872,6 @@ void knod_bpf_load_size(struct knod_bpf_priv *priv,
 	knod_mov32(priv, meta, dst->hi, p32);
 }
 
-/* GFX10/11 queues enable unaligned accesses before code is submitted. */
-static void knod_bpf_store_packet_imm(struct knod_bpf_priv *priv,
-				  struct knod_insn_meta *meta,
-				  struct amdgcn_param64 value,
-				  struct amdgcn_param64 base, int off, int size)
-{
-	struct amdgcn_param64 data;
-
-	knod_vset64(&data, KNOD_AMDGPU_TMP_VREG0_LO);
-	knod_mov64(priv, meta, data, value);
-	if (size == 2)
-		knod_emit(priv, meta, global_store_short, data.lo, base.lo, off);
-	else if (size == 4)
-		knod_emit(priv, meta, global_store_dword, data.lo, base.lo, off);
-	else
-		knod_emit(priv, meta, global_store_dwordx2, data.lo, base.lo, off);
-}
-
 static void knod_bpf_ktime_get_ns(struct knod_bpf_priv *priv,
 				 struct knod_insn_meta *meta)
 {
@@ -2295,14 +2277,19 @@ static int knod_bpf_jit_st(struct knod_bpf_priv *priv,
 	int d = meta->insn.dst_reg;
 	int imm = meta->insn.imm;
 	short off = meta->insn.off;
-	struct amdgcn_param32 v;
+	struct amdgcn_param64 v;
 	short stack_off;
 
 	if (BPF_MODE(code) != BPF_MEM)
 		return -EOPNOTSUPP;
 
-	knod_iset32(&v, imm);
 	knod_iset64(&p64[0], imm);
+	/* A memory store takes its data from a VGPR only: an inline constant
+	 * there is a VGPR number, so the immediate goes in one first.
+	 */
+	knod_vset64(&v, KNOD_AMDGPU_TMP_VREG0_LO);
+	if (meta->ptr.type != PTR_TO_STACK)
+		knod_mov64(priv, meta, v, p64[0]);
 	switch (meta->ptr.type) {
 	case PTR_TO_STACK:
 		stack_off = meta->dreg.stack_off + off;
@@ -2310,20 +2297,12 @@ static int knod_bpf_jit_st(struct knod_bpf_priv *priv,
 					  512 + stack_off);
 		break;
 	case PTR_TO_CTX:
-		knod_emit_op(priv, meta, store, v, bpf_reg64[d].lo, off * 2);
+		knod_emit_op(priv, meta, store, v.lo, bpf_reg64[d].lo, off * 2);
 		break;
 	case PTR_TO_MAP_VALUE:
 	case PTR_TO_MAP_KEY:
-		knod_emit_op(priv, meta, store, v, bpf_reg64[d].lo, off);
-		break;
 	case PTR_TO_PACKET:
-		if (bytes > 1 && priv->isa_version >= 10 &&
-		    priv->isa_version <= 12)
-			knod_bpf_store_packet_imm(priv, meta, p64[0],
-						  bpf_reg64[d], off, bytes);
-		else
-			knod_emit_op(priv, meta, store, p64[0].lo,
-				     bpf_reg64[d].lo, off);
+		knod_emit_op(priv, meta, store, v.lo, bpf_reg64[d].lo, off);
 		break;
 	default:
 		return -EOPNOTSUPP;
