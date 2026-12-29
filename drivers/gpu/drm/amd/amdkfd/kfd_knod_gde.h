@@ -37,9 +37,22 @@ static inline bool knod_gde_host(struct knod_gde *g)
  * goes in its host page after NET_SKB_PAD of headroom.
  */
 #define KNOD_GDE_PASS_SLOTS		8192
-#define KNOD_GDE_PASS_RING_BYTES	(KNOD_GDE_PASS_SLOTS * 8)
+#define KNOD_GDE_PASS_RING_BYTES	(KNOD_GDE_PASS_SLOTS * KNOD_PERSIST_PASS_ENTRY)
 #define KNOD_GDE_PASS_BATCH		256
-#define KNOD_GDE_PASS_HEAD		NET_SKB_PAD
+#define KNOD_GDE_PASS_HEAD		KNOD_PERSIST_PASS_HEAD
+/* A PASS staging slot's bytes for a @frame: the headroom, the frame a
+ * little past a 16-byte line as in the RX page, the 32 bytes IPsec's copy
+ * reads past it, and an skb's shared info after it.
+ */
+#define KNOD_GDE_PASS_ROOM(frame)	(KNOD_GDE_PASS_HEAD + 15 + (frame) + 32 + \
+					 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
+/* The pool's pages, 64 KB: some 30 packets of 1500 bytes to a copy. */
+#define KNOD_GDE_PASS_ORDER		4
+/* A vknod end's GSO packets in staging at once, a queue, past its slots. */
+#define KNOD_GDE_SUPER_SLOTS		KNOD_PERSIST_SUPER_SLOTS
+#define KNOD_GDE_SUPER_BYTES		(1U << KNOD_PERSIST_SUPER_SHIFT)
+/* The most bytes between two packets that one copy takes both of. */
+#define KNOD_GDE_PASS_GAP		1024
 static_assert(KNOD_GDE_PASS_SLOTS <= KNOD_PERSIST_GDE_PASS_ENTRIES);
 
 /* Host TX: slots a queue's buffer has, a page each - fewer and bigger
@@ -81,14 +94,22 @@ static inline u32 knod_gde_pass_pc(struct knod_gde *g, u32 q)
 {
 	return READ_ONCE(*(u32 *)(g->pass_rings->kaddr +
 				  knod_gde_pass_ring_off(q) +
-				  g->pass_slots * 8));
+				  g->pass_slots * KNOD_PERSIST_PASS_ENTRY));
 }
 
 /* Where queue @q's count of PASS entries the host is done with is. */
 static inline u32 *knod_gde_pass_cc_ptr(struct knod_gde *g, u32 q)
 {
 	return g->pass_rings->kaddr + knod_gde_pass_ring_off(q) +
-	       g->pass_slots * 8 + KNOD_PERSIST_PASS_CC;
+	       g->pass_slots * KNOD_PERSIST_PASS_ENTRY + KNOD_PERSIST_PASS_CC;
+}
+
+/* ...and of big frames' staging slots. */
+static inline u32 *knod_gde_super_cc_ptr(struct knod_gde *g, u32 q)
+{
+	return g->pass_rings->kaddr + knod_gde_pass_ring_off(q) +
+	       g->pass_slots * KNOD_PERSIST_PASS_ENTRY +
+	       KNOD_PERSIST_PASS_SUPER_CC;
 }
 
 static inline u32 knod_gde_pass_cc(struct knod_gde *g, u32 q)

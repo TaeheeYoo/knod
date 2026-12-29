@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gde.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500025
+#define KNOD_PERSIST_VERSION 0x4b500028
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -97,17 +97,28 @@
  * goes back to the RQ until it is sent.
  */
 #define KNOD_PERSIST_RING_RQPOS_OFF (KNOD_PERSIST_RING_TX_CQ_OFF + 8192 * 64)
-/* Past a PASS ring's last entry: the u32 count of entries appended, which the
- * shader writes, and this far on the u32 the host has finished with.
+/* A PASS ring entry: {off | len << 16} << 32 | KNOD_PERSIST_PASS_*, then a
+ * word of what the packet is, KNOD_PERSIST_GSO_*.  Past the ring's last: the
+ * u32 count of entries appended, which the shader writes, and this far on
+ * the u32 the host has finished with.
  */
+#define KNOD_PERSIST_PASS_ENTRY 16
 #define KNOD_PERSIST_PASS_CC 32
+/* ...and the u32 count of big frames' staging slots it has finished with. */
+#define KNOD_PERSIST_PASS_SUPER_CC 36
+/* Where in its PASS staging slot a packet's line starts. */
+#define KNOD_PERSIST_PASS_HEAD 64
+/* A big frame's staging slots, past the others: 64 KB each, so many. */
+#define KNOD_PERSIST_SUPER_SHIFT 16
+#define KNOD_PERSIST_SUPER_SLOTS 64
 /* Past a host TX ring of n entries, at KNOD_PERSIST_HTX_ENTRY * n: the
  * host's producer and, a cache line on, the shader's consumer.  The ring is
- * past n pages.  An entry is two words: the frame's length and what it is,
- * then, for KNOD_PERSIST_HTX_CSUM or KNOD_PERSIST_HTX_GSO, where its headers
- * are and which segment it is.
+ * past n pages.  An entry is four words: the frame's length and what it is;
+ * for KNOD_PERSIST_HTX_CSUM or KNOD_PERSIST_HTX_GSO, where its headers are
+ * and which segment it is; then the skb's GSO, KNOD_PERSIST_GSO_*; and a
+ * word unused.
  */
-#define KNOD_PERSIST_HTX_ENTRY 16
+#define KNOD_PERSIST_HTX_ENTRY 32
 #define KNOD_PERSIST_HTX_PC 0
 #define KNOD_PERSIST_HTX_CC 64
 #define KNOD_PERSIST_HTX_LEN(e) ((e) & 0xffff)
@@ -142,6 +153,22 @@
  * second word, the flow's hash.
  */
 #define KNOD_PERSIST_HTX_HOST_CSUM	(1ull << 21)
+/* An entry's GSO word, host TX's third and PASS's second: what the stack's
+ * skb says of its segments, zero for a packet of one.
+ */
+#define KNOD_PERSIST_GSO_SIZE(w)	((w) & 0xffff)		/* gso_size */
+#define KNOD_PERSIST_GSO_SEGS_SHIFT	16
+#define KNOD_PERSIST_GSO_SEGS(w)	(((w) >> 16) & 0xffff)	/* gso_segs */
+#define KNOD_PERSIST_GSO_TYPE_SHIFT	32
+#define KNOD_PERSIST_GSO_TYPE(w)	(((w) >> 32) & 0xff)	/* _V4 or _V6 */
+#define KNOD_PERSIST_GSO_V4		1			/* TCP over IPv4 */
+#define KNOD_PERSIST_GSO_V6		2			/* TCP over IPv6 */
+#define KNOD_PERSIST_GSO_HDR_SHIFT	40
+#define KNOD_PERSIST_GSO_HDR(w)		(((w) >> 40) & 0xff)	/* to the payload */
+#define KNOD_PERSIST_GSO_CSUM_SHIFT	48
+#define KNOD_PERSIST_GSO_CSUM(w)	(((w) >> 48) & 0xff)	/* csum_start */
+#define KNOD_PERSIST_GSO_CSUM_OFF_SHIFT	56
+#define KNOD_PERSIST_GSO_CSUM_OFF(w)	(((w) >> 56) & 0xff)	/* csum_offset */
 /* The second word. */
 #define KNOD_PERSIST_HTX_L4(x)		((x) & 0xff)
 #define KNOD_PERSIST_HTX_NEXT_SHIFT	8
@@ -172,6 +199,10 @@
  * host as a PASS does, for it to put through the pair's other end.
  */
 #define KNOD_PERSIST_PASS_TX		(1 << 16)
+/* ...and a frame bigger than a staging slot, in the next big frame's slot
+ * instead, which the host takes them in order from.
+ */
+#define KNOD_PERSIST_PASS_SUPER		(1 << 17)
 /* The IPsec table's entries, a power of two of them, the most a slot holds. */
 #define KNOD_PERSIST_IPSEC_SA_MAX	256
 /* Where an SA is in the table: the SPI's four bytes read as a little-endian
@@ -243,10 +274,12 @@ struct knod_persistent_gde {
 	 */
 	__u32 stagger;
 	__u32 stagger_mask;
-	/* XDP_PASS: the shader copies a packet to its slot in pass_stage, in
-	 * host memory - entry i's at page i, at its offset in the RX page - and
+	/* XDP_PASS: the shader copies a packet to its slot in pass_stage -
+	 * entry i's at i << pass_shift, KNOD_PERSIST_PASS_HEAD + (its RX offset
+	 * & 15) into it, so that the slots of entries one after another are
+	 * too - and
 	 * appends {off | len << 16} << 32 | KNOD_PERSIST_PASS_CSUM_* to the
-	 * queue's PASS ring, counting them in
+	 * queue's PASS ring, off where in its slot it is, counting them in
 	 * pass_pc there and here.  Its RX page goes back to the RQ in the same
 	 * round.  The host counts the ones it is done with past the ring; one
 	 * that finds no slot free is dropped and counted in pass_full.
@@ -254,7 +287,13 @@ struct knod_persistent_gde {
 	__u64 pass_ring;
 	__u64 pass_stage;
 	__u32 pass_mask;
+	__u32 pass_shift;
 	__u32 pass_pc;
+	/* ...but a frame too big for a slot, a vknod end's GSO packet, goes
+	 * to the next of the KNOD_PERSIST_SUPER_SLOTS past the slots, counted
+	 * here.
+	 */
+	__u32 super_pc;
 	__u64 pass_full;
 	__u32 regress_dbg[8];	/* KNOD_PERSIST_REGRESS_* */
 	__u32 sync_dbg[3];	/* KNOD_PERSIST_SYNC_* */

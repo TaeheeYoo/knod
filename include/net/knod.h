@@ -50,6 +50,17 @@ static inline u32 knod_rx_bounds_encode(u32 headroom, u32 frame_size)
 #define KNOD_PASS_IPSEC_SA(v)	(((v) >> 8) & 0xff)
 /* ...and with no NIC, a vknod end's XDP_TX, for the other end to receive. */
 #define KNOD_PASS_TX		(1 << 16)
+/* ...and a GSO packet of the other end's, its page its own. */
+#define KNOD_PASS_SUPER		(1 << 17)
+/* A packet's GSO word, as its sender's skb had it: gso_size and gso_segs,
+ * TCP over IPv4 (1) or IPv6 (2), and where its checksum starts and goes
+ * from the frame's start, zero for none to fill in.
+ */
+#define KNOD_PASS_GSO_SIZE(w)		((w) & 0xffff)
+#define KNOD_PASS_GSO_SEGS(w)		(((w) >> 16) & 0xffff)
+#define KNOD_PASS_GSO_TYPE(w)		(((w) >> 32) & 0xff)
+#define KNOD_PASS_GSO_CSUM(w)		(((w) >> 48) & 0xff)
+#define KNOD_PASS_GSO_CSUM_OFF(w)	(((w) >> 56) & 0xff)
 #define KNOD_IPSEC_SA_MAX	256
 
 /*
@@ -60,6 +71,7 @@ static inline u32 knod_rx_bounds_encode(u32 headroom, u32 frame_size)
 struct knod_pass_buf {
 	struct page *page;
 	u64 v;
+	u64 gso;	/* KNOD_PASS_GSO_*: what the packet's sender said of it */
 };
 
 struct knod_work_priv {
@@ -67,9 +79,11 @@ struct knod_work_priv {
 	 * entry at @pass_buf[@pass_pc & @pass_mask], then publishes @pass_pc;
 	 * the drain builds an skb around each page and counts the entries it
 	 * took in @pass_cc, which frees them for the accel.  @pass_buf is the
-	 * accel's, NULL for none.
+	 * accel's, NULL for none.  With @pass_frag, a page holds a packet
+	 * every @pass_frag bytes, each the skb's to build on.
 	 */
 	struct knod_pass_buf *pass_buf;
+	u32 pass_frag;
 	u32 pass_mask;
 	u32 pass_pc;
 	u32 pass_cc;

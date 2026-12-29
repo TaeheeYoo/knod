@@ -16,7 +16,13 @@
 #include "knod_link.h"
 
 #define VKNOD_LINK_FEATURES	(NETIF_F_SG | NETIF_F_HW_CSUM | \
-				 NETIF_F_HIGHDMA | NETIF_F_RXCSUM)
+				 NETIF_F_HIGHDMA | NETIF_F_RXCSUM | \
+				 NETIF_F_TSO | NETIF_F_TSO6 | \
+				 NETIF_F_TSO_ECN)
+/* A GSO packet goes through whole, as big as the other end's staging for
+ * one takes.
+ */
+#define VKNOD_TSO_MAX		(SZ_64K - 512)
 
 /* Into the other end's engine, as a NIC would receive it there. */
 static netdev_tx_t vknod_link_xmit(struct sk_buff *skb, struct net_device *dev)
@@ -74,6 +80,32 @@ static int vknod_link_stop(struct net_device *dev)
 	return knod_link_stop(dev);
 }
 
+/* The other end's program sees frames: no GSO while it runs, as veth. */
+static netdev_features_t vknod_link_fix_features(struct net_device *dev,
+						 netdev_features_t features)
+{
+	struct knod_link *kl = netdev_priv(dev);
+	struct net_device *peer = READ_ONCE(kl->peer);
+	struct knod_dev *pd;
+
+	pd = peer ? READ_ONCE(((struct knod_link *)netdev_priv(peer))->knodev) :
+		    NULL;
+	if (pd && knod_dev_active(pd))
+		features &= ~NETIF_F_GSO_MASK;
+	return features;
+}
+
+/* A program on or off: the other end's GSO follows. */
+static int vknod_link_bpf(struct net_device *dev, struct netdev_bpf *xdp)
+{
+	struct knod_link *kl = netdev_priv(dev);
+	int err = knod_link_bpf(dev, xdp);
+
+	if (!err && xdp->command == XDP_SETUP_PROG_HW && kl->peer)
+		netdev_update_features(kl->peer);
+	return err;
+}
+
 static int vknod_link_get_iflink(const struct net_device *dev)
 {
 	struct knod_link *kl = netdev_priv(dev);
@@ -86,7 +118,8 @@ static const struct net_device_ops vknod_link_netdev_ops = {
 	.ndo_open		= vknod_link_open,
 	.ndo_stop		= vknod_link_stop,
 	.ndo_start_xmit		= vknod_link_xmit,
-	.ndo_bpf		= knod_link_bpf,
+	.ndo_bpf		= vknod_link_bpf,
+	.ndo_fix_features	= vknod_link_fix_features,
 	.ndo_get_stats64	= dev_get_tstats64,
 	.ndo_get_iflink		= vknod_link_get_iflink,
 };
@@ -110,11 +143,13 @@ static void vknod_end_init(struct net_device *dev, struct nlattr **tb)
 	/* The GPU's RX slots are sized to it when it attaches. */
 	dev->min_mtu = dev->mtu;
 	dev->max_mtu = dev->mtu;
-	/* A frame a slot: no TSO, the stack segments; checksums the accel
-	 * has the CPU fill in.
+	/* GSO packets and checksums to fill in go through as they are, to
+	 * the other end's stack, as veth's do: unless the other end runs a
+	 * program, which sees frames.
 	 */
 	dev->hw_features = VKNOD_LINK_FEATURES;
 	dev->features = VKNOD_LINK_FEATURES;
+	netif_set_tso_max_size(dev, VKNOD_TSO_MAX);
 	for (i = 0; i < KNOD_SPSC_MAX; i++)
 		netif_napi_add(dev, &kl->napi[i], knod_link_poll);
 }
@@ -317,12 +352,21 @@ static struct net *vknod_link_get_link_net(const struct net_device *dev)
 	return peer ? dev_net(peer) : dev_net(dev);
 }
 
+/* The MTU a pair is made with, up to a jumbo frame's: fixed after. */
+#define VKNOD_MAX_MTU	9216
+
+static void vknod_link_setup(struct net_device *dev)
+{
+	knod_link_setup(dev);
+	dev->max_mtu = VKNOD_MAX_MTU;
+}
+
 struct rtnl_link_ops vknod_link_ops __read_mostly = {
 	.kind		= "vknod",
 	.priv_size	= sizeof(struct knod_link),
 	.maxtype	= IFLA_VKNOD_MAX,
 	.policy		= vknod_link_policy,
-	.setup		= knod_link_setup,
+	.setup		= vknod_link_setup,
 	.validate	= vknod_link_validate,
 	.newlink	= vknod_link_new,
 	.dellink	= vknod_link_del,

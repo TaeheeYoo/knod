@@ -810,6 +810,11 @@ static int knod_gde_stats_show(struct seq_file *s, void *unused)
 	seq_printf(s, "pass_packets:        %llu\n", pass);
 	seq_printf(s, "pass_done:           %llu\n", passed);
 	seq_printf(s, "pass_full:           %llu\n", pass_full);
+	seq_printf(s, "sdma_engines:        PASS %d, host TX %d, of amdgpu's %u\n",
+		   g->pass_nent, g->htx_nent,
+		   knod_gde_adev(g)->mman.num_buffer_funcs_scheds);
+	seq_printf(s, "pass_copies:         %llu for %llu packets\n",
+		   READ_ONCE(g->pass_copies), READ_ONCE(g->pass_copied));
 	seq_printf(s, "pause_requests:      %llu\n", g->pause_requests);
 	seq_printf(s, "pause_acks:          %llu\n", g->pause_acks);
 	seq_printf(s, "pause_program:       %llu\n",

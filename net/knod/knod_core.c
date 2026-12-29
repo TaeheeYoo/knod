@@ -143,14 +143,22 @@ EXPORT_SYMBOL(knod_dev_xdp_install);
 #define KNOD_PASS_HDR	256
 
 static struct sk_buff *knod_pass_skb(struct napi_struct *napi,
-				     struct page *page, u16 off, u16 len)
+				     struct page *page, u32 frag, u16 off,
+				     u16 len)
 {
-	u32 size = PAGE_SIZE << page->pp->p.order;
+	u32 size = PAGE_SIZE << page->pp->p.order, base = 0;
 	void *va = page_address(page);
 	struct sk_buff *skb;
 	u16 hdr;
 
 	page_pool_dma_sync_for_cpu(page->pp, page, off, len);
+	/* A page of packets: this one's piece of it. */
+	if (frag) {
+		base = off & ~(frag - 1);
+		size = frag;
+		va += base;
+		off -= base;
+	}
 	if (off + len + SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) <=
 	    size) {
 		skb = napi_build_skb(va, size);
@@ -168,7 +176,8 @@ static struct sk_buff *knod_pass_skb(struct napi_struct *napi,
 	skb_mark_for_recycle(skb);
 	skb_put_data(skb, va + off, hdr);
 	if (len > hdr)
-		skb_add_rx_frag(skb, 0, page, off + hdr, len - hdr, size);
+		skb_add_rx_frag(skb, 0, page, base + off + hdr, len - hdr,
+				size);
 	else
 		page_pool_put_full_page(page->pp, page, true);
 	return skb;
@@ -420,6 +429,38 @@ EXPORT_SYMBOL(knod_dev_pass_kick);
  * Returns the entries taken, up to @budget.
  */
 /*
+ * What the other end's skb said of @skb, which came through whole: its
+ * checksum to fill in and its segments, as veth hands a GSO skb on.  False
+ * for a word that makes no sense of it.
+ */
+static bool knod_pass_gso(struct sk_buff *skb, u64 w)
+{
+	struct skb_shared_info *si = skb_shinfo(skb);
+
+	if (KNOD_PASS_GSO_CSUM_OFF(w) &&
+	    !skb_partial_csum_set(skb, KNOD_PASS_GSO_CSUM(w),
+				  KNOD_PASS_GSO_CSUM_OFF(w)))
+		return false;
+	if (!KNOD_PASS_GSO_SIZE(w))
+		return true;
+	if (skb->ip_summed != CHECKSUM_PARTIAL)
+		return false;
+	switch (KNOD_PASS_GSO_TYPE(w)) {
+	case 1:
+		si->gso_type = SKB_GSO_TCPV4;
+		break;
+	case 2:
+		si->gso_type = SKB_GSO_TCPV6;
+		break;
+	default:
+		return false;
+	}
+	si->gso_size = KNOD_PASS_GSO_SIZE(w);
+	si->gso_segs = KNOD_PASS_GSO_SEGS(w);
+	return true;
+}
+
+/*
  * A vknod end's XDP_TX: out of this end, so into the other end's engine, as
  * veth's peer receives what an end sends back.
  */
@@ -476,9 +517,15 @@ int knod_d2h_drain(struct knod_dev *knodev, int napi_index,
 			continue;
 		off = v >> 32 & 0xffff;
 		len = v >> 48;
-		skb = knod_pass_skb(napi, page, off, len);
+		skb = knod_pass_skb(napi, page,
+				    v & KNOD_PASS_SUPER ? 0 : wpriv->pass_frag,
+				    off, len);
 		if (!skb)
 			continue;
+		if (b->gso && !knod_pass_gso(skb, b->gso)) {
+			kfree_skb(skb);
+			continue;
+		}
 		if (v & KNOD_PASS_TX) {
 			knod_pair_tx(knodev, skb);
 			continue;
@@ -487,7 +534,9 @@ int knod_d2h_drain(struct knod_dev *knodev, int napi_index,
 		/* The checksums the NIC checked, not summed again: not for a
 		 * packet the accel decrypted, which they were taken over.
 		 */
-		if (v & KNOD_PASS_IPSEC) {
+		if (skb->ip_summed == CHECKSUM_PARTIAL) {
+			/* Its sender's to fill in, as veth hands it on. */
+		} else if (v & KNOD_PASS_IPSEC) {
 			knod_ipsec_rx(knodev, skb, v);
 			/* ...but the inner one the accel checked once it had
 			 * decrypted it: the first checksum the stack finds,

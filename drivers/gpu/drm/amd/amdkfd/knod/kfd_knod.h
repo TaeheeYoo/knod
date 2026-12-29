@@ -331,6 +331,11 @@ struct knod_gde {
 	 * many of them as fit what a page each took.
 	 */
 	u32 slot_shift;
+	/* A PASS staging slot, 1 << pass_shift bytes: the frame and an skb's
+	 * room around it, so that slots one after another copy out as one
+	 * run into the page of packets the stack takes them in.
+	 */
+	u32 pass_shift;
 	u32 pass_slots;
 	u32 htx_slots;
 
@@ -414,6 +419,13 @@ struct knod_gde {
 	struct page_pool *pass_pool[KNOD_SPSC_MAX];
 	struct knod_pass_buf *pass_buf[KNOD_SPSC_MAX];
 	u32 pass_res[KNOD_SPSC_MAX];	/* each pass_buf's entries filled */
+	/* A vknod end's: the other end's GSO packets, a 64 KB slot each past
+	 * the staging's slots, in the order their entries come; and how many
+	 * the worker took.
+	 */
+	u64 super_stage_mc[KNOD_SPSC_MAX];
+	u32 super_seen[KNOD_SPSC_MAX];
+	u64 pass_copied, pass_copies;	/* debug: packets, and SDMA copies */
 	/* The SDMA entities PASS jobs go to: queue q's on q % pass_nent, so
 	 * a queue's complete in order.
 	 */
@@ -501,7 +513,7 @@ void knod_gde_deactivate(struct knod *knod);
  * and ICV's - every segment has the headers, then up to the MSS of payload.
  */
 struct knod_htx_desc {
-	u64 meta, x;
+	u64 meta, x, gso;
 	u16 hdr;
 	u8 icv;
 };
