@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gde.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500026
+#define KNOD_PERSIST_VERSION 0x4b500027
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -97,17 +97,21 @@
  * goes back to the RQ until it is sent.
  */
 #define KNOD_PERSIST_RING_RQPOS_OFF (KNOD_PERSIST_RING_TX_CQ_OFF + 8192 * 64)
-/* Past a PASS ring's last entry: the u32 count of entries appended, which the
- * shader writes, and this far on the u32 the host has finished with.
+/* A PASS ring entry: {off | len << 16} << 32 | KNOD_PERSIST_PASS_*, then a
+ * word of what the packet is, KNOD_PERSIST_GSO_*.  Past the ring's last: the
+ * u32 count of entries appended, which the shader writes, and this far on
+ * the u32 the host has finished with.
  */
+#define KNOD_PERSIST_PASS_ENTRY 16
 #define KNOD_PERSIST_PASS_CC 32
 /* Past a host TX ring of n entries, at KNOD_PERSIST_HTX_ENTRY * n: the
  * host's producer and, a cache line on, the shader's consumer.  The ring is
- * past n pages.  An entry is two words: the frame's length and what it is,
- * then, for KNOD_PERSIST_HTX_CSUM or KNOD_PERSIST_HTX_GSO, where its headers
- * are and which segment it is.
+ * past n pages.  An entry is four words: the frame's length and what it is;
+ * for KNOD_PERSIST_HTX_CSUM or KNOD_PERSIST_HTX_GSO, where its headers are
+ * and which segment it is; then the skb's GSO, KNOD_PERSIST_GSO_*; and a
+ * word unused.
  */
-#define KNOD_PERSIST_HTX_ENTRY 16
+#define KNOD_PERSIST_HTX_ENTRY 32
 #define KNOD_PERSIST_HTX_PC 0
 #define KNOD_PERSIST_HTX_CC 64
 #define KNOD_PERSIST_HTX_LEN(e) ((e) & 0xffff)
@@ -142,6 +146,22 @@
  * second word, the flow's hash.
  */
 #define KNOD_PERSIST_HTX_HOST_CSUM	(1ull << 21)
+/* An entry's GSO word, host TX's third and PASS's second: what the stack's
+ * skb says of its segments, zero for a packet of one.
+ */
+#define KNOD_PERSIST_GSO_SIZE(w)	((w) & 0xffff)		/* gso_size */
+#define KNOD_PERSIST_GSO_SEGS_SHIFT	16
+#define KNOD_PERSIST_GSO_SEGS(w)	(((w) >> 16) & 0xffff)	/* gso_segs */
+#define KNOD_PERSIST_GSO_TYPE_SHIFT	32
+#define KNOD_PERSIST_GSO_TYPE(w)	(((w) >> 32) & 0xff)	/* _V4 or _V6 */
+#define KNOD_PERSIST_GSO_V4		1			/* TCP over IPv4 */
+#define KNOD_PERSIST_GSO_V6		2			/* TCP over IPv6 */
+#define KNOD_PERSIST_GSO_HDR_SHIFT	40
+#define KNOD_PERSIST_GSO_HDR(w)		(((w) >> 40) & 0xff)	/* to the payload */
+#define KNOD_PERSIST_GSO_CSUM_SHIFT	48
+#define KNOD_PERSIST_GSO_CSUM(w)	(((w) >> 48) & 0xff)	/* csum_start */
+#define KNOD_PERSIST_GSO_CSUM_OFF_SHIFT	56
+#define KNOD_PERSIST_GSO_CSUM_OFF(w)	(((w) >> 56) & 0xff)	/* csum_offset */
 /* The second word. */
 #define KNOD_PERSIST_HTX_L4(x)		((x) & 0xff)
 #define KNOD_PERSIST_HTX_NEXT_SHIFT	8

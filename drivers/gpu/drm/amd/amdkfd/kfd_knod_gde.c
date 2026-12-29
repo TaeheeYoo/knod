@@ -834,7 +834,7 @@ static u32 knod_gde_pass_fill(struct knod_ksdma_batch *sb, struct knod_gde *g,
 	smp_rmb();
 	for (i = 0; i < n; i++) {
 		slot = (taken + i) & mask;
-		v = READ_ONCE(ring[slot]);
+		v = READ_ONCE(ring[slot * (KNOD_PERSIST_PASS_ENTRY / 8)]);
 		off = v >> 32 & 0xffff;
 		len = v >> 48;
 		b = &g->pass_buf[q][res & mask];
@@ -1602,6 +1602,8 @@ static void knod_gde_htx_frame(struct knod_gde *g, struct knod_ksdma_batch *sb,
 	}
 	ring[0] = len | meta | KNOD_PERSIST_HTX_INPLACE;
 	ring[1] = x;
+	ring[2] = 0;
+	ring[3] = 0;
 }
 
 /*

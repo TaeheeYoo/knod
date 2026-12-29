@@ -37,7 +37,7 @@ static inline bool knod_gde_host(struct knod_gde *g)
  * goes in its host page after NET_SKB_PAD of headroom.
  */
 #define KNOD_GDE_PASS_SLOTS		8192
-#define KNOD_GDE_PASS_RING_BYTES	(KNOD_GDE_PASS_SLOTS * 8)
+#define KNOD_GDE_PASS_RING_BYTES	(KNOD_GDE_PASS_SLOTS * KNOD_PERSIST_PASS_ENTRY)
 #define KNOD_GDE_PASS_BATCH		256
 #define KNOD_GDE_PASS_HEAD		NET_SKB_PAD
 /* A PASS staging slot's bytes for a @frame: the headroom, the frame a
@@ -91,14 +91,14 @@ static inline u32 knod_gde_pass_pc(struct knod_gde *g, u32 q)
 {
 	return READ_ONCE(*(u32 *)(g->pass_rings->kaddr +
 				  knod_gde_pass_ring_off(q) +
-				  g->pass_slots * 8));
+				  g->pass_slots * KNOD_PERSIST_PASS_ENTRY));
 }
 
 /* Where queue @q's count of PASS entries the host is done with is. */
 static inline u32 *knod_gde_pass_cc_ptr(struct knod_gde *g, u32 q)
 {
 	return g->pass_rings->kaddr + knod_gde_pass_ring_off(q) +
-	       g->pass_slots * 8 + KNOD_PERSIST_PASS_CC;
+	       g->pass_slots * KNOD_PERSIST_PASS_ENTRY + KNOD_PERSIST_PASS_CC;
 }
 
 static inline u32 knod_gde_pass_cc(struct knod_gde *g, u32 q)
