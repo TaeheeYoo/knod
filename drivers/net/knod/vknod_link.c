@@ -317,12 +317,21 @@ static struct net *vknod_link_get_link_net(const struct net_device *dev)
 	return peer ? dev_net(peer) : dev_net(dev);
 }
 
+/* The MTU a pair is made with, up to a jumbo frame's: fixed after. */
+#define VKNOD_MAX_MTU	9216
+
+static void vknod_link_setup(struct net_device *dev)
+{
+	knod_link_setup(dev);
+	dev->max_mtu = VKNOD_MAX_MTU;
+}
+
 struct rtnl_link_ops vknod_link_ops __read_mostly = {
 	.kind		= "vknod",
 	.priv_size	= sizeof(struct knod_link),
 	.maxtype	= IFLA_VKNOD_MAX,
 	.policy		= vknod_link_policy,
-	.setup		= knod_link_setup,
+	.setup		= vknod_link_setup,
 	.validate	= vknod_link_validate,
 	.newlink	= vknod_link_new,
 	.dellink	= vknod_link_del,
