@@ -611,24 +611,32 @@ static bool knod_gde_queue_ok(struct knod_gde *g, int i)
  * Each queue's PASS staging in VRAM, contiguous for the kernel's SDMA to
  * read by one address, the page_pool its packets go to the stack in, and
  * the entries the NIC's drain takes them from; and SDMA entities of our own
- * for the copies.
+ * for the copies.  A pool page holds a packet a slot's bytes, as staging
+ * does, so a run of them copies out at once.
  */
 static int knod_gde_pass_init(struct knod_gde *g)
 {
 	struct amdgpu_device *adev = knod_gde_adev(g);
+	u32 frame = READ_ONCE(g->knodev->netdev->mtu) + ETH_HLEN + 2 * VLAN_HLEN;
 	struct page_pool_params pp = {
 		.flags = PP_FLAG_DMA_MAP,
-		.order = g->slot_shift - PAGE_SHIFT,
 		.nid = NUMA_NO_NODE,
 		.dev = adev->dev,
 		.dma_dir = DMA_FROM_DEVICE,
 	};
 	struct knod_work_priv *wpriv;
 	struct knod_mem *mem;
-	size_t size = (size_t)KNOD_GDE_PASS_SLOTS << PAGE_SHIFT;
+	size_t size;
 	int i, n;
 
-	g->pass_slots = size >> g->slot_shift;
+	g->pass_shift = min_t(u32, order_base_2(KNOD_GDE_PASS_ROOM(frame)),
+			      g->slot_shift);
+	g->pass_slots = min_t(u32, KNOD_GDE_PASS_SLOTS,
+			      ((size_t)KNOD_GDE_PASS_SLOTS << PAGE_SHIFT) >>
+			      g->pass_shift);
+	size = (size_t)g->pass_slots << g->pass_shift;
+	pp.order = max_t(int, KNOD_GDE_PASS_ORDER,
+			 (int)g->pass_shift - PAGE_SHIFT);
 	pp.pool_size = g->pass_slots;
 	n = knod_ksdma_entities_init(adev, g->pass_ent, KNOD_HTX_SDMA_RINGS);
 	if (n < 0)
@@ -662,6 +670,7 @@ static int knod_gde_pass_init(struct knod_gde *g)
 		g->pass_seen[i] = 0;
 		g->pass_res[i] = 0;
 		wpriv = &g->knodev->wpriv[i];
+		wpriv->pass_frag = 1U << g->pass_shift;
 		wpriv->pass_mask = g->pass_slots - 1;
 		wpriv->pass_pc = 0;
 		wpriv->pass_cc = 0;
@@ -761,18 +770,61 @@ static u32 knod_gde_pass_avail(struct knod_gde *g, u32 q, u32 max)
 }
 
 /*
- * Up to @n of queue @q's new entries into job @sb: a page of the queue's
- * pool for each and a copy from its staging slot to the page through the
- * AGP aperture.  Returns the entries taken - fewer when pages run out -
- * and adds the copies to *@copies.
+ * A run of PASS packets one after another both in staging and in a pool
+ * page, one copy for all of them: SDMA's cost is mostly a copy's, not its
+ * bytes', so the bytes between them are cheaper copied too than a copy
+ * each, up to KNOD_GDE_PASS_GAP of them.
  */
-static u32 knod_gde_pass_fill(struct knod_gde *g, struct knod_ksdma_batch *sb,
+struct knod_gde_pass_run {
+	struct page *page;
+	u64 src, dst;
+	u32 len;
+};
+
+static void knod_gde_pass_run_end(struct knod_ksdma_batch *sb,
+				  struct knod_gde_pass_run *r, u32 *copies)
+{
+	if (!r->len)
+		return;
+	knod_ksdma_copy(sb, r->src, r->dst, r->len);
+	(*copies)++;
+	r->len = 0;
+}
+
+static void knod_gde_pass_run_add(struct knod_ksdma_batch *sb,
+				  struct knod_gde_pass_run *r,
+				  struct page *page, u64 src, u64 dst, u32 len,
+				  u32 *copies)
+{
+	if (r->len && page == r->page && src - r->src == dst - r->dst &&
+	    src >= r->src + r->len &&
+	    src - (r->src + r->len) <= KNOD_GDE_PASS_GAP) {
+		r->len = src + len - r->src;
+		return;
+	}
+	knod_gde_pass_run_end(sb, r, copies);
+	r->page = page;
+	r->src = src;
+	r->dst = dst;
+	r->len = len;
+}
+
+/*
+ * Up to @n of queue @q's new entries into job @sb: a piece of a page of the
+ * queue's pool for each, as big as a staging slot, and a copy from its slot
+ * to the piece through the AGP aperture, of a run of them at once.  Returns
+ * the entries taken - fewer when pages run out - and adds the copies to
+ * *@copies.
+ */
+static u32 knod_gde_pass_fill(struct knod_ksdma_batch *sb, struct knod_gde *g,
 			      u32 q, u32 n, u32 *copies)
 {
 	struct amdgpu_device *adev = knod_gde_adev(g);
 	const u64 *ring = g->pass_rings->kaddr + knod_gde_pass_ring_off(q);
-	const u32 mask = g->pass_slots - 1, size = 1U << g->slot_shift;
-	u32 taken = g->pass_seen[q], res = g->pass_res[q], i, slot;
+	const u32 mask = g->pass_slots - 1, size = 1U << g->pass_shift;
+	u32 taken = g->pass_seen[q], res = g->pass_res[q], i, slot, foff;
+	u32 had = *copies, copied = 0;
+	struct knod_gde_pass_run run = {};
 	struct knod_pass_buf *b;
 	struct page *page;
 	u16 off, len;
@@ -787,29 +839,32 @@ static u32 knod_gde_pass_fill(struct knod_gde *g, struct knod_ksdma_batch *sb,
 		len = v >> 48;
 		b = &g->pass_buf[q][res & mask];
 		b->page = NULL;
-		if (len >= ETH_HLEN && off + len <= size &&
-		    len <= size - KNOD_GDE_PASS_HEAD) {
-			page = page_pool_alloc_pages(g->pass_pool[q],
-						     GFP_KERNEL | __GFP_NOWARN);
+		if (len >= ETH_HLEN && off + len <= size) {
+			page = page_pool_alloc_frag(g->pass_pool[q], &foff, size,
+						    GFP_KERNEL | __GFP_NOWARN);
 			if (!page)
 				break;
 			dst = knod_agp_addr(adev, page_pool_get_dma_addr(page) +
-					    KNOD_GDE_PASS_HEAD, len);
+					    foff + off, len);
 			if (dst == KNOD_AGP_NONE) {
 				page_pool_put_full_page(g->pass_pool[q], page,
 							false);
 			} else {
-				knod_ksdma_copy(sb, g->pass_stage_mc[q] +
-						((u64)slot << g->slot_shift) + off,
-						dst, len);
+				knod_gde_pass_run_add(sb, &run, page,
+						      g->pass_stage_mc[q] +
+						      ((u64)slot << g->pass_shift) +
+						      off, dst, len, copies);
 				b->page = page;
-				b->v = (u64)(KNOD_GDE_PASS_HEAD |
-					     (u32)len << 16) << 32 | (u32)v;
-				(*copies)++;
+				b->v = (u64)((foff + off) | (u32)len << 16) << 32 |
+				       (u32)v;
+				copied++;
 			}
 		}
 		res++;
 	}
+	knod_gde_pass_run_end(sb, &run, copies);
+	g->pass_copied += copied;
+	g->pass_copies += *copies - had;
 	g->pass_seen[q] = taken + i;
 	g->pass_res[q] = res;
 	return i;
@@ -856,7 +911,7 @@ static u32 knod_gde_pass_job(struct knod_gde *g, int ent)
 			continue;
 		seen[q] = g->pass_seen[q];
 		res[q] = g->pass_res[q];
-		n = knod_gde_pass_fill(g, &sb, q, avail[q], &copies);
+		n = knod_gde_pass_fill(&sb, g, q, avail[q], &copies);
 		if (!n)
 			continue;
 		total += n;
@@ -1798,7 +1853,9 @@ static void knod_gde_rings_control(struct knod_gde *g,
 		else
 			bounds = knod_gde_entry_mlx5(g, e, info);
 		/* The MTU raised since the buffers were laid out. */
-		if ((bounds >> 16) > 1U << g->slot_shift) {
+		if ((bounds >> 16) > 1U << g->slot_shift ||
+		    KNOD_GDE_PASS_HEAD + 15 + (bounds >> 16) >
+		    1U << g->pass_shift) {
 			pr_warn("knod: queue %d frames of %u bytes past RX buffers of %u: attach again\n",
 				i, bounds >> 16, 1U << g->slot_shift);
 			WRITE_ONCE(g->htx_on[i], false);
@@ -1812,6 +1869,8 @@ static void knod_gde_rings_control(struct knod_gde *g,
 		e->pass_ring = g->pass_rings->gaddr + knod_gde_pass_ring_off(i);
 		e->pass_stage = g->pass_stage[i]->gaddr;
 		e->pass_mask = g->pass_slots - 1;
+		e->pass_shift = g->pass_shift;
+		e->pass_head = KNOD_GDE_PASS_HEAD;
 		knod_gde_pass_publish(g, i);
 		e->rx_base = knod->buf[i]->gaddr;
 		/* The SQ rings at the doorbell: without one, XDP_TX drops. */

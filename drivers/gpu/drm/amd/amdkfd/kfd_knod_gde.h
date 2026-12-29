@@ -40,6 +40,16 @@ static inline bool knod_gde_host(struct knod_gde *g)
 #define KNOD_GDE_PASS_RING_BYTES	(KNOD_GDE_PASS_SLOTS * 8)
 #define KNOD_GDE_PASS_BATCH		256
 #define KNOD_GDE_PASS_HEAD		NET_SKB_PAD
+/* A PASS staging slot's bytes for a @frame: the headroom, the frame a
+ * little past a 16-byte line as in the RX page, the 32 bytes IPsec's copy
+ * reads past it, and an skb's shared info after it.
+ */
+#define KNOD_GDE_PASS_ROOM(frame)	(KNOD_GDE_PASS_HEAD + 15 + (frame) + 32 + \
+					 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
+/* The pool's pages, 64 KB: some 30 packets of 1500 bytes to a copy. */
+#define KNOD_GDE_PASS_ORDER		4
+/* The most bytes between two packets that one copy takes both of. */
+#define KNOD_GDE_PASS_GAP		1024
 static_assert(KNOD_GDE_PASS_SLOTS <= KNOD_PERSIST_GDE_PASS_ENTRIES);
 
 /* Host TX: slots a queue's buffer has, a page each - fewer and bigger

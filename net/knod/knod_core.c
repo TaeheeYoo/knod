@@ -143,14 +143,22 @@ EXPORT_SYMBOL(knod_dev_xdp_install);
 #define KNOD_PASS_HDR	256
 
 static struct sk_buff *knod_pass_skb(struct napi_struct *napi,
-				     struct page *page, u16 off, u16 len)
+				     struct page *page, u32 frag, u16 off,
+				     u16 len)
 {
-	u32 size = PAGE_SIZE << page->pp->p.order;
+	u32 size = PAGE_SIZE << page->pp->p.order, base = 0;
 	void *va = page_address(page);
 	struct sk_buff *skb;
 	u16 hdr;
 
 	page_pool_dma_sync_for_cpu(page->pp, page, off, len);
+	/* A page of packets: this one's piece of it. */
+	if (frag) {
+		base = off & ~(frag - 1);
+		size = frag;
+		va += base;
+		off -= base;
+	}
 	if (off + len + SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) <=
 	    size) {
 		skb = napi_build_skb(va, size);
@@ -168,7 +176,8 @@ static struct sk_buff *knod_pass_skb(struct napi_struct *napi,
 	skb_mark_for_recycle(skb);
 	skb_put_data(skb, va + off, hdr);
 	if (len > hdr)
-		skb_add_rx_frag(skb, 0, page, off + hdr, len - hdr, size);
+		skb_add_rx_frag(skb, 0, page, base + off + hdr, len - hdr,
+				size);
 	else
 		page_pool_put_full_page(page->pp, page, true);
 	return skb;
@@ -476,7 +485,7 @@ int knod_d2h_drain(struct knod_dev *knodev, int napi_index,
 			continue;
 		off = v >> 32 & 0xffff;
 		len = v >> 48;
-		skb = knod_pass_skb(napi, page, off, len);
+		skb = knod_pass_skb(napi, page, wpriv->pass_frag, off, len);
 		if (!skb)
 			continue;
 		if (v & KNOD_PASS_TX) {

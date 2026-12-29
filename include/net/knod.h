@@ -67,9 +67,11 @@ struct knod_work_priv {
 	 * entry at @pass_buf[@pass_pc & @pass_mask], then publishes @pass_pc;
 	 * the drain builds an skb around each page and counts the entries it
 	 * took in @pass_cc, which frees them for the accel.  @pass_buf is the
-	 * accel's, NULL for none.
+	 * accel's, NULL for none.  With @pass_frag, a page holds a packet
+	 * every @pass_frag bytes, each the skb's to build on.
 	 */
 	struct knod_pass_buf *pass_buf;
+	u32 pass_frag;
 	u32 pass_mask;
 	u32 pass_pc;
 	u32 pass_cc;

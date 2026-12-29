@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gde.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500025
+#define KNOD_PERSIST_VERSION 0x4b500026
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -243,10 +243,11 @@ struct knod_persistent_gde {
 	 */
 	__u32 stagger;
 	__u32 stagger_mask;
-	/* XDP_PASS: the shader copies a packet to its slot in pass_stage, in
-	 * host memory - entry i's at page i, at its offset in the RX page - and
+	/* XDP_PASS: the shader copies a packet to its slot in pass_stage -
+	 * entry i's at i << pass_shift, pass_head + (its RX offset & 15) into
+	 * it, so that the slots of entries one after another are too - and
 	 * appends {off | len << 16} << 32 | KNOD_PERSIST_PASS_CSUM_* to the
-	 * queue's PASS ring, counting them in
+	 * queue's PASS ring, off where in its slot it is, counting them in
 	 * pass_pc there and here.  Its RX page goes back to the RQ in the same
 	 * round.  The host counts the ones it is done with past the ring; one
 	 * that finds no slot free is dropped and counted in pass_full.
@@ -254,6 +255,8 @@ struct knod_persistent_gde {
 	__u64 pass_ring;
 	__u64 pass_stage;
 	__u32 pass_mask;
+	__u32 pass_shift;
+	__u32 pass_head;
 	__u32 pass_pc;
 	__u64 pass_full;
 	__u32 regress_dbg[8];	/* KNOD_PERSIST_REGRESS_* */
