@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gde.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500028
+#define KNOD_PERSIST_VERSION 0x4b500029
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -115,8 +115,8 @@
  * host's producer and, a cache line on, the shader's consumer.  The ring is
  * past n pages.  An entry is four words: the frame's length and what it is;
  * for KNOD_PERSIST_HTX_CSUM or KNOD_PERSIST_HTX_GSO, where its headers are
- * and which segment it is; then the skb's GSO, KNOD_PERSIST_GSO_*; and a
- * word unused.
+ * and which segment it is; then the skb's GSO, KNOD_PERSIST_GSO_*; and for
+ * a GSO segment, where the packet is whole, KNOD_PERSIST_HTX_FROM.
  */
 #define KNOD_PERSIST_HTX_ENTRY 32
 #define KNOD_PERSIST_HTX_PC 0
@@ -148,6 +148,14 @@
  * and the ICV.
  */
 #define KNOD_PERSIST_HTX_GSO		(1ull << 19)
+/* A GSO segment's fourth word: the packet whole, its GPU address in the
+ * low 48 bits and its headers' length in the high 16 - the segment those
+ * and its share of what follows, taken out of it by the engine instead of
+ * the kernel copying them to its slot.  Zero for none.
+ */
+#define KNOD_PERSIST_HTX_FROM_SHIFT	48
+#define KNOD_PERSIST_HTX_FROM_HDR(w)	((w) >> 48)
+#define KNOD_PERSIST_HTX_FROM_ADDR(w)	((w) & ((1ull << 48) - 1))
 #define KNOD_PERSIST_HTX_LAST		(1ull << 20)	/* the packet's last */
 /* KNOD_PERSIST_FMT_HOST: a frame whose checksums the host vouches for.  Its
  * second word, the flow's hash.

@@ -1144,6 +1144,27 @@ rx_dma_done:
 		memset(mem->kaddr + KNOD_GDE_HTX_RING_OFF, 0,
 		       mem->size - KNOD_GDE_HTX_RING_OFF);
 		g->htx[i] = mem;
+		/* A NIC's, for IPsec's GSO: contiguous for the kernel's
+		 * SDMA to write by one address.
+		 */
+		g->htx_whole_pc[i] = 0;
+		if (knod_gde_host(g))
+			continue;
+		mem = knod_alloc_mem(knod, KNOD_HTX_WHOLE_SLOTS *
+				     KNOD_GDE_SUPER_BYTES,
+				     KFD_IOC_ALLOC_MEM_FLAGS_VRAM |
+				     KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
+				     KFD_IOC_ALLOC_MEM_FLAGS_CONTIGUOUS);
+		if (IS_ERR_OR_NULL(mem))
+			continue;
+		if (knod_vram_mc(knod_gde_adev(g), mem, mem->size - PAGE_SIZE) !=
+		    knod_vram_mc(knod_gde_adev(g), mem, 0) + mem->size -
+		    PAGE_SIZE) {
+			knod_free_mem(knod, mem);
+			continue;
+		}
+		g->htx_whole[i] = mem;
+		g->htx_whole_mc[i] = knod_vram_mc(knod_gde_adev(g), mem, 0);
 	}
 	return 0;
 }
@@ -1188,6 +1209,9 @@ static void knod_gde_rings_exit(struct knod_gde *g)
 		if (g->htx[i])
 			knod_free_mem(g->knod, g->htx[i]);
 		g->htx[i] = NULL;
+		if (g->htx_whole[i])
+			knod_free_mem(g->knod, g->htx_whole[i]);
+		g->htx_whole[i] = NULL;
 		if (g->jobs[i])
 			knod_free_mem(g->knod, g->jobs[i]);
 		g->jobs[i] = NULL;
@@ -1461,6 +1485,7 @@ void knod_gde_xmit_skb(struct knod_gde *g, u32 q, struct sk_buff *skb,
 	 */
 	sk_pacing_shift_update(skb->sk, KNOD_HTX_PACING_SHIFT);
 	KNOD_HTX_CB(skb)->d = d ? *d : (struct knod_htx_desc){};
+	KNOD_HTX_CB(skb)->d.whole = KNOD_HTX_NONE;
 	KNOD_HTX_CB(skb)->segs = segs;
 	KNOD_HTX_CB(skb)->queued = ktime_get_ns();
 	skb_queue_tail(&g->htx_backlog[q], skb);
@@ -1560,6 +1585,11 @@ static bool knod_gde_pair_xmit_segs(struct knod *knod, struct sk_buff *skb)
 #define KNOD_HTX_SDMA_SEGS	(4 * KNOD_HTX_SDMA_BATCH)
 /* A frame of a batch's that is a slot left empty before a pair's big one. */
 #define KNOD_HTX_PAD		0xff
+/* A GSO packet whole for the engine to take its segments out of: as big as
+ * a slot of htx_whole holds, what the last one's ESP trailer and the
+ * engine's reads past it take.
+ */
+#define KNOD_HTX_WHOLE_MAX	(KNOD_GDE_SUPER_BYTES - 64)
 
 /*
  * Frames on their way by SDMA: held, mapped, until its fence.  skb i's
@@ -1697,6 +1727,20 @@ static void knod_gde_htx_range(struct knod_ksdma_batch *sb,
 	}
 }
 
+/* skb @k of @b whole, every piece of it one after another from @dst. */
+static void knod_gde_htx_whole(struct knod_ksdma_batch *sb,
+			       struct knod_htx_batch *b, u32 k, u64 dst)
+{
+	u32 j;
+
+	for (j = b->first[k]; j < b->first[k + 1]; j++) {
+		knod_ksdma_copy(sb, knod_agp_addr(b->adev, b->seg[j].dma,
+						  b->seg[j].len),
+				dst, b->seg[j].len);
+		dst += b->seg[j].len;
+	}
+}
+
 /*
  * Frame @i of @b, its slot @k on its queue: its bytes copied to the slot's
  * pool page and its ring entry written.  A GSO segment is the headers and
@@ -1710,7 +1754,7 @@ static void knod_gde_htx_frame(struct knod_gde *g, struct knod_ksdma_batch *sb,
 	const struct knod_htx_desc *d = &KNOD_HTX_CB(b->skb[s])->d;
 	u32 seg = b->fseg[i], len = b->skb[s]->len, mss, chunk, pay, pad;
 	u64 *ring = g->htx[q]->kaddr + KNOD_GDE_HTX_RING_OFF;
-	u64 meta = d->meta, x = d->x, gso = 0;
+	u64 meta = d->meta, x = d->x, gso = 0, from = 0;
 	const u64 *mc;
 	u32 page;
 
@@ -1733,9 +1777,24 @@ static void knod_gde_htx_frame(struct knod_gde *g, struct knod_ksdma_batch *sb,
 	} else {
 		mss = KNOD_PERSIST_HTX_MSS(x);
 		chunk = min(mss, len - d->hdr - seg * mss);
-		knod_gde_htx_range(sb, b, s, mc, 0, 0, d->hdr);
-		knod_gde_htx_range(sb, b, s, mc, d->hdr, d->hdr + seg * mss,
-				   chunk);
+		if (d->whole != KNOD_HTX_NONE) {
+			/* The packet whole, once, for the engine to take each
+			 * segment out of.
+			 */
+			if (!seg)
+				knod_gde_htx_whole(sb, b, s, g->htx_whole_mc[q] +
+						   ((u64)d->whole <<
+						    KNOD_PERSIST_SUPER_SHIFT));
+			from = (g->htx_whole[q]->gaddr +
+				((u64)d->whole << KNOD_PERSIST_SUPER_SHIFT)) |
+			       (u64)d->hdr << KNOD_PERSIST_HTX_FROM_SHIFT;
+			if (seg + 1 == KNOD_HTX_CB(b->skb[s])->segs)
+				g->htx_whole_end[q][d->whole] = k + 1;
+		} else {
+			knod_gde_htx_range(sb, b, s, mc, 0, 0, d->hdr);
+			knod_gde_htx_range(sb, b, s, mc, d->hdr,
+					   d->hdr + seg * mss, chunk);
+		}
 		/* The ESP payload past the IV, padded to four with its
 		 * trailer's two bytes.
 		 */
@@ -1750,7 +1809,7 @@ static void knod_gde_htx_frame(struct knod_gde *g, struct knod_ksdma_batch *sb,
 	ring[0] = len | meta | KNOD_PERSIST_HTX_INPLACE;
 	ring[1] = x;
 	ring[2] = gso;
-	ring[3] = 0;
+	ring[3] = from;
 }
 
 /*
@@ -1832,6 +1891,23 @@ static bool knod_gde_htx_sdma(struct knod_gde *g, int ent)
 				skb_queue_head(&g->htx_backlog[q], skb);
 				break;
 			}
+			/* IPsec's GSO packet whole, for the engine to take
+			 * each segment out of, if a slot is free: one copy a
+			 * piece of the skb, not two a segment.
+			 */
+			if (segs > 1 && !knod_gde_host(g) && g->htx_whole[q] &&
+			    skb->len <= KNOD_HTX_WHOLE_MAX) {
+				u32 w = g->htx_whole_pc[q] % KNOD_HTX_WHOLE_SLOTS;
+
+				if (g->htx_whole_pc[q] < KNOD_HTX_WHOLE_SLOTS ||
+				    (s32)(READ_ONCE(*(u32 *)(g->htx[q]->kaddr +
+						knod_gde_htx_ctl_off(g) +
+						KNOD_PERSIST_HTX_CC)) -
+					  g->htx_whole_end[q][w]) >= 0) {
+					KNOD_HTX_CB(skb)->d.whole = w;
+					g->htx_whole_pc[q]++;
+				}
+			}
 			b->first[b->nskb] = b->nseg;
 			for (j = 0; j < m.n; j++) {
 				b->seg[b->nseg + j].dma = m.seg[j].dma;
@@ -1839,7 +1915,9 @@ static bool knod_gde_htx_sdma(struct knod_gde *g, int ent)
 			}
 			b->nseg += m.n;
 			/* A segment copies the headers, then its payload. */
-			copies += segs > 1 ? segs * (m.n + 1) : m.n;
+			copies += segs > 1 &&
+				  KNOD_HTX_CB(skb)->d.whole == KNOD_HTX_NONE ?
+				  segs * (m.n + 1) : m.n;
 			for (j = 0; j < pad; j++) {
 				b->fq[b->n] = q;
 				b->fskb[b->n] = b->nskb;
