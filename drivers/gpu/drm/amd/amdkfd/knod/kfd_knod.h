@@ -316,6 +316,7 @@ struct knod_gde_client {
 };
 
 #define KNOD_HTX_SDMA_RINGS	8
+#define KNOD_HTX_WHOLE_SLOTS	32
 
 struct knod_gde {
 	struct knod *knod;
@@ -345,6 +346,14 @@ struct knod_gde {
 	struct knod_mem *rx_dma[KNOD_SPSC_MAX];
 	/* Each queue's host TX buffer: its ring and counts. */
 	struct knod_mem *htx[KNOD_SPSC_MAX];
+	/* IPsec's GSO packets whole, a 64 KB slot each, for the engine to
+	 * take each segment out of: taken in order, each free again once the
+	 * shader is past its last segment's ring entry, htx_whole_end's.
+	 */
+	struct knod_mem *htx_whole[KNOD_SPSC_MAX];
+	u64 htx_whole_mc[KNOD_SPSC_MAX];		/* ...for VMID 0 */
+	u32 htx_whole_pc[KNOD_SPSC_MAX];
+	u32 htx_whole_end[KNOD_SPSC_MAX][KNOD_HTX_WHOLE_SLOTS];
 	/* The crypto pool: a dispatch of its own on AQL queue 1 while a
 	 * feature's claim is in - its workgroups, its kernel object, the code
 	 * that goes in it - and each queue's job table it takes from.
@@ -516,7 +525,9 @@ struct knod_htx_desc {
 	u64 meta, x, gso;
 	u16 hdr;
 	u8 icv;
+	u8 whole;	/* a GSO packet's slot of htx_whole, or KNOD_HTX_NONE */
 };
+#define KNOD_HTX_NONE	0xff
 void knod_gde_xmit_skb(struct knod_gde *g, u32 q, struct sk_buff *skb,
 		       const struct knod_htx_desc *d);
 bool knod_gde_pair_xmit(struct knod *knod, struct sk_buff *skb);
