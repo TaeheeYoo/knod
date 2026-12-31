@@ -43,6 +43,7 @@
 #include <linux/pid.h>
 #include <linux/debugfs.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/mm.h>
 #include <linux/umh.h>
 #include "../amdgpu/amdgpu_amdkfd.h"
 #include "../amdgpu/amdgpu_gfx.h"
@@ -1665,6 +1666,11 @@ struct knod *knod_alloc_ctx(struct knod_dev *knodev, int queue_cnt, int id,
 	knod->channels = channels;
 	knod->umh_pid = pid;
 	knod->umh_task = task;
+	knod->umh_mm = get_task_mm(task);
+	if (!knod->umh_mm) {
+		err = -ESRCH;
+		goto err_free_knod;
+	}
 	knod->nr_aql_ring = NR_AQL_RING;
 	INIT_LIST_HEAD(&knod->list);
 	INIT_LIST_HEAD(&knod->active_list);
@@ -1954,6 +1960,8 @@ err_free_mailbox:
 err_free_knod:
 	put_task_struct(knod->umh_task);
 	stop_umh(knod->umh_pid);
+	if (knod->umh_mm)
+		mmput(knod->umh_mm);
 	kfree(knod);
 	return ERR_PTR(err);
 }
@@ -2017,6 +2025,11 @@ void knod_release_ctx(struct knod *knod)
 	kfd_process_notifier_release_internal(knod->process);
 	kfd_unref_process(knod->process);
 	kfd_unref_process(knod->process);
+	/* The notifier released and put: the mm may go, and its exit finds
+	 * nothing of ours to release again.
+	 */
+	mmput(knod->umh_mm);
+	knod->umh_mm = NULL;
 	mmu_notifier_synchronize();
 	kfd_process_flush_wq();
 

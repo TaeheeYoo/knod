@@ -194,6 +194,10 @@ struct knod {
 	struct hsa_kernel_dispatch_packet *dp;
 	pid_t umh_pid;
 	struct task_struct *umh_task;
+	/* The helper's mm, held: its KFD process's notifier is ours to
+	 * release, not its exit's, should the helper be killed first.
+	 */
+	struct mm_struct *umh_mm;
 	u32 nr_aql_ring;
 	/* AQLs */
 	int queue_cnt;
